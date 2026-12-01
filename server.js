@@ -1,6 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const { Pool } = require('pg');
+const { createClient } = require('redis');
 
 const app = express();
 app.use(express.json());
@@ -9,6 +10,7 @@ const HOST_PHONE = String(process.env.HOST_PHONE || '').trim();
 const BONUS_MES = 100000000;
 if (!HOST_PHONE) console.warn('HOST_PHONE is not set: there will be no host account');
 if (!process.env.DATABASE_URL) { console.error('DATABASE_URL is missing'); process.exit(1); }
+if (!process.env.REDIS_URL) { console.error('REDIS_URL is missing'); process.exit(1); }
 
 const dbUrl = process.env.DATABASE_URL;
 let dbHost = '';
@@ -21,6 +23,10 @@ const pool = new Pool({
   ssl: dbHost.includes('.') ? { rejectUnauthorized: false } : false
 });
 pool.on('error', e => console.error('pool error', e.message));
+
+// ---------- Redis (PIN lockout) ----------
+const redis = createClient({ url: process.env.REDIS_URL });
+redis.on('error', e => console.error('redis error', e.message));
 
 const n = Number;
 const round = x => Math.round(x * 100) / 100;
@@ -97,21 +103,26 @@ function checkPin(pin, stored) {
   return crypto.timingSafeEqual(crypto.scryptSync(String(pin), salt, 32), Buffer.from(hash, 'hex'));
 }
 
-// ---------- PIN lockout + sessions ----------
-const attempts = {};
-const locked = p => attempts[p] && attempts[p].until && Date.now() < attempts[p].until;
-function fail(p) {
-  const a = attempts[p] || (attempts[p] = { n: 0, until: 0 });
-  a.n++;
-  if (a.n >= 5) { a.until = Date.now() + 300000; a.n = 0; }
+// ---------- PIN lockout (Redis) + sessions ----------
+const locked = async p => (await redis.exists('lock:' + p)) === 1;
+async function fail(p) {
+  const k = 'fails:' + p;
+  const c = await redis.incr(k);
+  if (c === 1) await redis.expire(k, 300);
+  if (c >= 5) {
+    await redis.set('lock:' + p, '1', { EX: 300 });
+    await redis.del(k);
+  }
 }
+const clearFails = p => redis.del('fails:' + p);
+
 async function authUser(res, phone, pin) {
   const r = await q('SELECT * FROM users WHERE phone=$1', [phone]);
   const u = r.rows[0];
   if (!u) { res.json({ success: false, msg: "No account" }); return null; }
-  if (locked(phone)) { res.json({ success: false, msg: "Too many wrong PINs. Try again in 5 minutes" }); return null; }
-  if (!checkPin(String(pin || ''), u.pin)) { fail(phone); res.json({ success: false, msg: "Wrong PIN" }); return null; }
-  delete attempts[phone];
+  if (await locked(phone)) { res.json({ success: false, msg: "Too many wrong PINs. Try again in 5 minutes" }); return null; }
+  if (!checkPin(String(pin || ''), u.pin)) { await fail(phone); res.json({ success: false, msg: "Wrong PIN" }); return null; }
+  await clearFails(phone);
   return u;
 }
 async function newSession(phone) {
@@ -129,9 +140,9 @@ async function sessionUser(req, res) {
 async function pinUser(req, res) {
   const u = await sessionUser(req, res);
   if (!u) return null;
-  if (locked(u.phone)) { res.json({ success: false, msg: "Too many wrong PINs. Try again in 5 minutes" }); return null; }
-  if (!checkPin(String(req.body.pin || ''), u.pin)) { fail(u.phone); res.json({ success: false, msg: "Wrong PIN" }); return null; }
-  delete attempts[u.phone];
+  if (await locked(u.phone)) { res.json({ success: false, msg: "Too many wrong PINs. Try again in 5 minutes" }); return null; }
+  if (!checkPin(String(req.body.pin || ''), u.pin)) { await fail(u.phone); res.json({ success: false, msg: "Wrong PIN" }); return null; }
+  await clearFails(u.phone);
   return u;
 }
 
@@ -342,8 +353,7 @@ async function openTrade(id){
   go('trade');
   $('chat').innerHTML='';$('tPin').value='';
   await refreshTrade();
-  timer=setInterval(refreshTrade,3000);
-}
+  timer=setInterval(refreshTrade,3000);}
 function tradeBack(){if(me&&me.isHost&&lastRole==='host')openHost();else openMine();}
 async function refreshTrade(){
   if(!curTrade)return;
@@ -373,8 +383,7 @@ function renderTrade(t){
       if(!m.system)b.appendChild(el('small',m.mine?'You':m.name));
       b.appendChild(el('span',m.text));
       ch.appendChild(b);
-    });
-    ch.scrollTop=ch.scrollHeight;
+    });ch.scrollTop=ch.scrollHeight;
   }
   $('chatRow').style.display=t.open?'flex':'none';
   let key=t.status+t.role;
@@ -704,7 +713,7 @@ route('/api/trade/resolve', async (req, res) => {
 });
 
 const PORT = process.env.PORT || 10000;
-initDb()
+Promise.all([initDb(), redis.connect()])
   .then(() => app.listen(PORT, () => console.log("Running on " + PORT)))
-  .catch(e => { console.error('DB init failed', e); process.exit(1); });
+  .catch(e => { console.error('Startup failed', e); process.exit(1); });
                                                   
