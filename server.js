@@ -10,7 +10,6 @@ const HOST_PHONE = String(process.env.HOST_PHONE || '').trim();
 const BONUS_MES = 100000000;
 if (!HOST_PHONE) console.warn('HOST_PHONE is not set: there will be no host account');
 if (!process.env.DATABASE_URL) { console.error('DATABASE_URL is missing'); process.exit(1); }
-if (!process.env.REDIS_URL) { console.error('REDIS_URL is missing'); process.exit(1); }
 
 const dbUrl = process.env.DATABASE_URL;
 let dbHost = '';
@@ -25,8 +24,9 @@ const pool = new Pool({
 pool.on('error', e => console.error('pool error', e.message));
 
 // ---------- Redis (PIN lockout) ----------
-const redis = createClient({ url: process.env.REDIS_URL });
-redis.on('error', e => console.error('redis error', e.message));
+const redis = process.env.REDIS_URL ? createClient({ url: process.env.REDIS_URL }) : null;
+if (redis) redis.on('error', e => console.error('redis error', e.message));
+const useRedis = () => !!redis && redis.isReady;
 
 const n = Number;
 const round = x => Math.round(x * 100) / 100;
@@ -104,17 +104,29 @@ function checkPin(pin, stored) {
 }
 
 // ---------- PIN lockout (Redis) + sessions ----------
-const locked = async p => (await redis.exists('lock:' + p)) === 1;
+const mem = {};
+const locked = async p => {
+  if (useRedis()) { try { return (await redis.exists('lock:' + p)) === 1; } catch (e) {} }
+  return !!(mem[p] && mem[p].until && Date.now() < mem[p].until);
+};
 async function fail(p) {
-  const k = 'fails:' + p;
-  const c = await redis.incr(k);
-  if (c === 1) await redis.expire(k, 300);
-  if (c >= 5) {
-    await redis.set('lock:' + p, '1', { EX: 300 });
-    await redis.del(k);
+  if (useRedis()) {
+    try {
+      const k = 'fails:' + p;
+      const c = await redis.incr(k);
+      if (c === 1) await redis.expire(k, 300);
+      if (c >= 5) { await redis.set('lock:' + p, '1', { EX: 300 }); await redis.del(k); }
+      return;
+    } catch (e) {}
   }
+  const a = mem[p] || (mem[p] = { n: 0, until: 0 });
+  a.n++;
+  if (a.n >= 5) { a.until = Date.now() + 300000; a.n = 0; }
 }
-const clearFails = p => redis.del('fails:' + p);
+async function clearFails(p) {
+  if (useRedis()) { try { await redis.del('fails:' + p); } catch (e) {} }
+  delete mem[p];
+}
 
 async function authUser(res, phone, pin) {
   const r = await q('SELECT * FROM users WHERE phone=$1', [phone]);
@@ -325,8 +337,7 @@ async function loadMine(){
     c.appendChild(el('div','@ KSh '+o.price+' each = KSh '+o.ksh));
     c.appendChild(btn('CANCEL ORDER','red',()=>cancelOrder(o.id)));
     box.appendChild(c);
-  });
-}
+  });}
 async function cancelOrder(id){
   let d=await post('/api/market/cancel',{orderId:id,pin:$('cPin').value});
   note(d.msg);$('cPin').value='';
@@ -383,7 +394,8 @@ function renderTrade(t){
       if(!m.system)b.appendChild(el('small',m.mine?'You':m.name));
       b.appendChild(el('span',m.text));
       ch.appendChild(b);
-    });ch.scrollTop=ch.scrollHeight;
+    });
+    ch.scrollTop=ch.scrollHeight;
   }
   $('chatRow').style.display=t.open?'flex':'none';
   let key=t.status+t.role;
@@ -703,17 +715,4 @@ route('/api/trade/resolve', async (req, res) => {
       await addMsg(c, t.id, 'system', "✅ Host released " + n(t.mes) + " MES to the buyer.");
     } else {
       await c.query('UPDATE users SET coins=coins+$1 WHERE phone=$2', [t.mes, t.seller]);
-      await c.query("UPDATE trades SET status='resolved_refund' WHERE id=$1", [t.id]);
-      await addMsg(c, t.id, 'system', "↩️ Host refunded " + n(t.mes) + " MES to the seller.");
-    }
-    await c.query("UPDATE orders SET status='done' WHERE id=$1", [t.order_id]);
-    return { success: true, msg: "Dispute resolved", user: safe(u) };
-  });
-  res.json(out);
-});
-
-const PORT = process.env.PORT || 10000;
-Promise.all([initDb(), redis.connect()])
-  .then(() => app.listen(PORT, () => console.log("Running on " + PORT)))
-  .catch(e => { console.error('Startup failed', e); process.exit(1); });
-                                                  
+      await c.query("UPDATE trades SET status='
