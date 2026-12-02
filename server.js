@@ -182,7 +182,11 @@ function tradeSummary(t, me) {
   };
 }
 
-app.get('/', (req, res) => res.send(require('./page')));
+// ---------- Google AdSense ----------
+const ADS = `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8670023382303401"
+     crossorigin="anonymous"></script>`;
+
+app.get('/', (req, res) => res.send(require('./page').replace('</head>', ADS + '</head>')));
 require('./routes')({ route, q, tx, lockUsers, addMsg, hashPin, authUser, newSession, sessionUser, pinUser, safe, round, n, mask, isHost, isParty, canSee, roleOf, loadTrade, tradeSummary, OPEN, HOST_PHONE, BONUS_MES });
 
 const PORT = process.env.PORT || 10000;
@@ -196,4 +200,4 @@ const PORT = process.env.PORT || 10000;
     app.listen(PORT, () => console.log('Running on ' + PORT + (useRedis() ? ' (Redis on)' : ' (Redis off)')));
   } catch (e) { console.error('Startup failed', e); process.exit(1); }
 })();
-            
+  
