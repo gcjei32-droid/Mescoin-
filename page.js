@@ -27,6 +27,7 @@ button{width:100%;padding:14px;border:none;border-radius:10px;font-weight:bold;m
 <div id="appPage" class="card" style="display:none">
 <h3>Hello <span id="uName"></span></h3>
 <p>Coins: <b id="coins">0</b> MES</p>
+<div class="box"><div>📈 1 MES = KSh <b id="mp" style="color:#FFD700">...</b> <small id="mch"></small></div><svg id="spark" viewBox="0 0 200 50" preserveAspectRatio="none" style="width:100%;height:50px;margin-top:6px"></svg><small style="color:#aaa">Price moves automatically with buy and sell demand</small></div>
 <p id="note"></p>
 <div id="homeView">
 <div class="row"><button class="yellow" onclick="openMarket('buy')">BUY</button><button class="green" onclick="openMarket('sell')">SELL</button></div>
@@ -47,8 +48,8 @@ button{width:100%;padding:14px;border:none;border-radius:10px;font-weight:bold;m
 <div class="row"><button class="yellow" onclick="acceptOrder()">START TRADE</button><button class="grey" onclick="closeDetail()">CANCEL</button></div>
 </div>
 <hr><h3 id="postTitle"></h3>
+<p><small style="color:#aaa">You choose the amount. The price is set by the market when the trade starts.</small></p>
 <input id="pMes" type="number" placeholder="Amount of MES">
-<input id="pPrice" type="number" placeholder="Price per 1 MES in KSh">
 <input id="pPin" type="password" inputmode="numeric" maxlength="4" placeholder="Your PIN">
 <button class="yellow" onclick="postOrder()">POST ORDER</button>
 </div>
@@ -79,7 +80,7 @@ button{width:100%;padding:14px;border:none;border-radius:10px;font-weight:bold;m
 </div>
 <div class="foot"><a href="/about">About</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></div>
 <script>
-let token="",me=null,mode="",cur=null,curTrade=null,timer=null,lastCount=-1,lastKey="",lastRole="";
+let token="",me=null,mode="",cur=null,curTrade=null,timer=null,lastCount=-1,lastKey="",lastRole="",priceTimer=null;
 const STATUS={active:'⏳ Waiting for buyer to pay',paid:'💬 Buyer says PAID - seller must check M-Pesa and release',disputed:'⚠️ Reported - host is reviewing',completed:'✅ Completed',cancelled:'Cancelled',resolved_release:'✅ Host released MES to buyer',resolved_refund:'↩️ Host refunded MES to seller'};
 function $(i){return document.getElementById(i)}
 function el(tag,text,cls){let e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
@@ -89,11 +90,31 @@ async function post(url,body){body.token=token;let r=await fetch(url,{method:'PO
 function stopPoll(){if(timer){clearInterval(timer);timer=null;}}
 function go(v){stopPoll();if(v!=='trade')curTrade=null;['home','market','mine','trade','host'].forEach(x=>{$(x+'View').style.display=(x===v)?'block':'none';});note('');}
 function show(u){me=u;$('uName').innerText=u.name;$('coins').innerText=u.coins;$('hostBtn').style.display=u.isHost?'block':'none';}
-function enter(d){token=d.token;$('loginPage').style.display='none';$('appPage').style.display='block';show(d.user);go('home');}
+function enter(d){token=d.token;$('loginPage').style.display='none';$('appPage').style.display='block';show(d.user);go('home');loadPrice();if(!priceTimer)priceTimer=setInterval(loadPrice,15000);}
 async function signup(){let d=await post('/api/signup',{name:$('name').value,phone:$('phone').value,pin:$('pin').value});$('msg').innerText=d.msg;if(d.success)enter(d);}
 async function login(){let d=await post('/api/login',{phone:$('phone').value,pin:$('pin').value});$('msg').innerText=d.msg;if(d.success)enter(d);}
 async function sendCoin(){let d=await post('/api/send',{toPhone:$('toPhone').value,coins:parseFloat($('sendMes').value),pin:$('sendPin').value});note(d.msg);$('sendPin').value='';if(d.success)show(d.user);}
 
+function drawSpark(h){
+  let s=$('spark');while(s.firstChild)s.removeChild(s.firstChild);
+  if(!h||h.length<2)return;
+  let mn=Math.min(...h),mx=Math.max(...h),r=(mx-mn)||1;
+  let pts=h.map((v,i)=>(i*200/(h.length-1)).toFixed(1)+','+(46-((v-mn)/r)*42).toFixed(1)).join(' ');
+  let p=document.createElementNS('http://www.w3.org/2000/svg','polyline');
+  p.setAttribute('points',pts);p.setAttribute('fill','none');p.setAttribute('stroke','#FFD700');p.setAttribute('stroke-width','2');p.setAttribute('vector-effect','non-scaling-stroke');
+  s.appendChild(p);
+}
+async function loadPrice(){
+  try{
+    let d=await post('/api/price',{});
+    if(!d.success)return;
+    $('mp').innerText=d.price;
+    let c=d.change;
+    $('mch').innerText=(c>0?'▲ +'+c:(c<0?'▼ '+c:'0'))+'% (24h)';
+    $('mch').style.color=c>0?'#00c853':(c<0?'#d32f2f':'#aaa');
+    drawSpark(d.history);
+  }catch(e){}
+}
 async function openMarket(m){
   mode=m;
   $('mTitle').innerText=(m==='buy')?'Buy MES - pick a seller':'Sell MES - pick a buyer';
@@ -116,22 +137,22 @@ async function loadMarket(){
 function pick(o){
   cur=o;
   $('detailText').innerText=(mode==='buy')
-    ?'Buy '+o.mes+' MES from '+o.ownerName+' for KSh '+o.ksh+'. A chat will open. You pay the seller by M-Pesa, then tap I HAVE PAID. Enter your PIN to start.'
-    :'Sell '+o.mes+' MES to '+o.ownerName+' for KSh '+o.ksh+'. Your '+o.mes+' MES will be locked until the buyer pays and you release it. Enter your PIN to start.';
+    ?'Buy '+o.mes+' MES from '+o.ownerName+' for KSh '+o.ksh+'. A chat will open. You pay the seller by M-Pesa, then tap I HAVE PAID. Price: KSh '+o.price+' per MES, locked when the trade starts. Enter your PIN to start.'
+    :'Sell '+o.mes+' MES to '+o.ownerName+' for KSh '+o.ksh+'. Your '+o.mes+' MES will be locked until the buyer pays and you release it. Price: KSh '+o.price+' per MES, locked when the trade starts. Enter your PIN to start.';
   $('acceptPin').value='';$('detail').style.display='block';
 }
 function closeDetail(){cur=null;$('acceptPin').value='';$('detail').style.display='none';}
 async function acceptOrder(){
   if(!cur)return;
-  let d=await post('/api/market/accept',{orderId:cur.id,pin:$('acceptPin').value});
+  let d=await post('/api/market/accept',{orderId:cur.id,price:cur.price,pin:$('acceptPin').value});
   note(d.msg);$('acceptPin').value='';
   if(d.success){show(d.user);closeDetail();openTrade(d.tradeId);return;}
   if(d.refresh){closeDetail();loadMarket();}
 }
 async function postOrder(){
-  let d=await post('/api/market/post',{type:mode,mes:$('pMes').value,price:$('pPrice').value,pin:$('pPin').value});
+  let d=await post('/api/market/post',{type:mode,mes:$('pMes').value,pin:$('pPin').value});
   note(d.msg);$('pPin').value='';
-  if(d.success){show(d.user);$('pMes').value='';$('pPrice').value='';}
+  if(d.success){show(d.user);$('pMes').value='';}
 }
 
 async function openMine(){go('mine');$('cPin').value='';await loadMine();}
@@ -153,7 +174,7 @@ async function loadMine(){
   d.orders.forEach(o=>{
     let c=el('div','','box');
     c.appendChild(el('b',(o.type==='sell'?'SELL ':'BUY ')+o.mes+' MES'));
-    c.appendChild(el('div','@ KSh '+o.price+' each = KSh '+o.ksh));
+    c.appendChild(el('div','Market price now: KSh '+o.price+' each = KSh '+o.ksh));
     c.appendChild(btn('CANCEL ORDER','red',()=>cancelOrder(o.id)));
     box.appendChild(c);
   });
