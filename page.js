@@ -18,6 +18,8 @@ button{width:100%;padding:14px;border:none;border-radius:10px;font-weight:bold;m
 .msg.mine{background:#FFD700;color:#000;margin-left:auto}
 .msg.mine small{color:#555}
 .msg.sys{background:none;color:#aaa;text-align:center;max-width:100%;font-size:13px}
+.foot{text-align:center;padding:18px 0;font-size:14px}
+.foot a{color:#FFD700;margin:0 10px;text-decoration:none}
 </style></head><body><h1>🪙 MESCOIN</h1>
 <div id="loginPage" class="card"><h2>Welcome</h2>
 <input id="name" placeholder="Your Name"><input id="phone" placeholder="Phone e.g 0722000000"><input id="pin" type="password" inputmode="numeric" maxlength="4" placeholder="4-digit PIN e.g 1234">
@@ -75,6 +77,7 @@ button{width:100%;padding:14px;border:none;border-radius:10px;font-weight:bold;m
 <div id="hostList"></div>
 </div>
 </div>
+<div class="foot"><a href="/about">About</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></div>
 <script>
 let token="",me=null,mode="",cur=null,curTrade=null,timer=null,lastCount=-1,lastKey="",lastRole="";
 const STATUS={active:'⏳ Waiting for buyer to pay',paid:'💬 Buyer says PAID - seller must check M-Pesa and release',disputed:'⚠️ Reported - host is reviewing',completed:'✅ Completed',cancelled:'Cancelled',resolved_release:'✅ Host released MES to buyer',resolved_refund:'↩️ Host refunded MES to seller'};
@@ -259,4 +262,3 @@ async function sendChat(){
 }
 </script></body></html>
 `;
-  
