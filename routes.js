@@ -11,6 +11,7 @@ const MIN_PRICE = 0.01;
 const MAX_PRICE = 1000000;
 const USER_CAP = 100000;        // one user can only count this many MES per side (stops one person faking demand)
 const CHECK_MS = 15 * 1000;     // how often the server looks at the orders
+const ACTIVE_MS = 2 * 60 * 1000; // a user counts as "active now" if seen in the last 2 minutes
 const r4 = x => Math.round(x * 10000) / 10000;
 let lastCheck = 0;
 
@@ -47,6 +48,9 @@ async function marketPrice() {
 }
 
 route('/api/price', async (req, res) => {
+  // the app asks for the price every 15 seconds, so this also tells us who is active
+  const tk = String(req.body.token || '');
+  if (tk) q('UPDATE users SET last_seen=$1 WHERE phone=(SELECT phone FROM sessions WHERE token=$2 AND exp>$1) AND last_seen<$3', [Date.now(), tk, Date.now() - 10000]).catch(() => {});
   const price = await marketPrice();
   const old = await q('SELECT price FROM price_history WHERE created <= $1 ORDER BY id DESC LIMIT 1', [Date.now() - 24 * 3600 * 1000]);
   let base = old.rows[0] ? n(old.rows[0].price) : null;
@@ -143,9 +147,15 @@ route('/api/market/list', async (req, res) => {
   const type = req.body.type;
   if (!['buy', 'sell'].includes(type)) return res.json({ orders: [] });
   const price = await marketPrice();
-  const r = await q(`SELECT o.*, w.name AS owner_name FROM orders o JOIN users w ON w.phone=o.owner_phone
-    WHERE o.status='open' AND o.type=$1 AND o.owner_phone<>$2 ORDER BY o.created DESC LIMIT 50`, [type, u.phone]);
-  res.json({ price, orders: r.rows.map(o => ({ id: o.id, ownerName: o.owner_name, ownerPhone: mask(o.owner_phone), type: o.type, mes: n(o.mes), price, ksh: round(n(o.mes) * price) })) });
+  const now = Date.now();
+  q('UPDATE users SET last_seen=$1 WHERE phone=$2 AND last_seen<$3', [now, u.phone, now - 10000]).catch(() => {});
+  const r = await q(`SELECT o.*, w.name AS owner_name, w.last_seen AS owner_seen FROM orders o JOIN users w ON w.phone=o.owner_phone
+    WHERE o.status='open' AND o.type=$1 AND o.owner_phone<>$2 ORDER BY (w.last_seen > $3) DESC, o.created DESC LIMIT 100`, [type, u.phone, now - ACTIVE_MS]);
+  res.json({ price, orders: r.rows.map(o => {
+    const seen = n(o.owner_seen);
+    return { id: o.id, ownerName: o.owner_name, ownerPhone: mask(o.owner_phone), type: o.type, mes: n(o.mes), price, ksh: round(n(o.mes) * price),
+      active: seen > now - ACTIVE_MS, ago: seen > 0 ? Math.floor((now - seen) / 60000) : null };
+  }) });
 });
 
 route('/api/market/accept', async (req, res) => {
@@ -342,11 +352,4 @@ route('/api/trade/resolve', async (req, res) => {
       await c.query("UPDATE trades SET status='resolved_refund' WHERE id=$1", [t.id]);
       await addMsg(c, t.id, 'system', "↩️ Host refunded " + n(t.mes) + " MES to the seller.");
     }
-    await c.query("UPDATE orders SET status='done' WHERE id=$1", [t.order_id]);
-    return { success: true, msg: "Dispute resolved", user: safe(u) };
-  });
-  res.json(out);
-});
-
-};
-  
+    await c.query("UPDATE orders SET sta
