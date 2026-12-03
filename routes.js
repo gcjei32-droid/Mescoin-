@@ -77,8 +77,7 @@ route('/api/signup', async (req, res) => {
   if (!r.rows[0]) return res.json({ success: false, msg: "Account already exists. Please LOGIN" });
   res.json({ success: true, msg: host ? "Account Created! Bonus added" : "Account Created!", user: safe(r.rows[0]), token: await newSession(phone) });
 });
-
-route('/api/login', async (req, res) => {
+  route('/api/login', async (req, res) => {
   const phone = String(req.body.phone || '').trim();
   const ex = await q('SELECT 1 FROM users WHERE phone=$1', [phone]);
   if (!ex.rows[0]) return res.json({ success: false, msg: "No account. Please CREATE ACCOUNT first" });
@@ -352,4 +351,11 @@ route('/api/trade/resolve', async (req, res) => {
       await c.query("UPDATE trades SET status='resolved_refund' WHERE id=$1", [t.id]);
       await addMsg(c, t.id, 'system', "↩️ Host refunded " + n(t.mes) + " MES to the seller.");
     }
-    await c.query("UPDATE orders SET sta
+    await c.query("UPDATE orders SET status='done' WHERE id=$1", [t.order_id]);
+    return { success: true, msg: "Dispute resolved", user: safe(u) };
+  });
+  res.json(out);
+});
+
+};
+    
