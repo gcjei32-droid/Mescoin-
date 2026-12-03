@@ -61,6 +61,8 @@ async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, type);
     CREATE TABLE IF NOT EXISTS price_history (id SERIAL PRIMARY KEY, price NUMERIC(24,4) NOT NULL, created BIGINT NOT NULL);
     ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS banned BOOLEAN NOT NULL DEFAULT false;
+    CREATE TABLE IF NOT EXISTS host_actions (id SERIAL PRIMARY KEY, host TEXT NOT NULL, target TEXT NOT NULL, trade_id TEXT NOT NULL, action TEXT NOT NULL, amount NUMERIC(24,2), created BIGINT NOT NULL);
     ALTER TABLE orders ALTER COLUMN price TYPE NUMERIC(24,4);
     ALTER TABLE trades ALTER COLUMN price TYPE NUMERIC(24,4);
   `);
@@ -142,6 +144,7 @@ async function authUser(res, phone, pin) {
   if (await locked(phone)) { res.json({ success: false, msg: "Too many wrong PINs. Try again in 5 minutes" }); return null; }
   if (!checkPin(String(pin || ''), u.pin)) { await fail(phone); res.json({ success: false, msg: "Wrong PIN" }); return null; }
   await clearFails(phone);
+  if (u.banned) { res.json({ success: false, msg: "This account has been blocked by the host." }); return null; }
   return u;
 }
 async function newSession(phone) {
@@ -151,7 +154,7 @@ async function newSession(phone) {
   return token;
 }
 async function sessionUser(req, res) {
-  const r = await q('SELECT u.* FROM sessions s JOIN users u ON u.phone=s.phone WHERE s.token=$1 AND s.exp>$2',
+  const r = await q('SELECT u.* FROM sessions s JOIN users u ON u.phone=s.phone WHERE s.token=$1 AND s.exp>$2 AND u.banned=false',
     [String(req.body.token || ''), Date.now()]);
   if (!r.rows[0]) { res.json({ success: false, auth: true, msg: "Session expired. Please login again." }); return null; }
   return r.rows[0];
@@ -298,4 +301,3 @@ const PORT = process.env.PORT || 10000;
     app.listen(PORT, () => console.log('Running on ' + PORT + (useRedis() ? ' (Redis on)' : ' (Redis off)')));
   } catch (e) { console.error('Startup failed', e); process.exit(1); }
 })();
-  
