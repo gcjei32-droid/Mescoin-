@@ -77,7 +77,8 @@ route('/api/signup', async (req, res) => {
   if (!r.rows[0]) return res.json({ success: false, msg: "Account already exists. Please LOGIN" });
   res.json({ success: true, msg: host ? "Account Created! Bonus added" : "Account Created!", user: safe(r.rows[0]), token: await newSession(phone) });
 });
-  route('/api/login', async (req, res) => {
+
+route('/api/login', async (req, res) => {
   const phone = String(req.body.phone || '').trim();
   const ex = await q('SELECT 1 FROM users WHERE phone=$1', [phone]);
   if (!ex.rows[0]) return res.json({ success: false, msg: "No account. Please CREATE ACCOUNT first" });
@@ -101,6 +102,7 @@ route('/api/send', async (req, res) => {
     const m = await lockUsers(c, [from.phone, toPhone]);
     const to = m[toPhone], f = m[from.phone];
     if (!to) return { success: false, msg: "❌ " + toPhone + " has NO account. Tell them to create account." };
+    if (to.banned) return { success: false, msg: "This account is blocked. You can't send to it." };
     if (n(f.coins) < coins) return { success: false, msg: "Not enough MES" };
     const r = await c.query('UPDATE users SET coins=coins-$1 WHERE phone=$2 RETURNING *', [coins, from.phone]);
     await c.query('UPDATE users SET coins=coins+$1 WHERE phone=$2', [coins, toPhone]);
@@ -211,9 +213,7 @@ route('/api/market/cancel', async (req, res) => {
     return { success: true, msg: "Order cancelled." + (o.type === 'sell' ? " MES returned." : ""), user: safe(cur) };
   });
   res.json(out);
-});
-
-// ---------- trades ----------
+});// ---------- trades ----------
 route('/api/trade/mine', async (req, res) => {
   const u = await sessionUser(req, res);
   if (!u) return;
@@ -235,6 +235,12 @@ route('/api/trade/get', async (req, res) => {
   if (!t || !canSee(t, u)) return res.json({ success: false, msg: "Trade not found" });
   const ms = await q('SELECT * FROM messages WHERE trade_id=$1 ORDER BY id DESC LIMIT 300', [t.id]);
   const msgs = ms.rows.reverse();
+  let hostInfo = null;
+  if (isHost(u) && t.report_reason) {
+    const pr = await q('SELECT phone, coins, banned FROM users WHERE phone = ANY($1)', [[t.seller, t.buyer]]);
+    const g = p => { const x = pr.rows.find(y => y.phone === p); return x ? { coins: n(x.coins), banned: !!x.banned } : { coins: 0, banned: false }; };
+    hostInfo = { seller: g(t.seller), buyer: g(t.buyer) };
+  }
   res.json({
     success: true,
     trade: {
@@ -242,6 +248,7 @@ route('/api/trade/get', async (req, res) => {
       open: OPEN.includes(t.status), role: roleOf(t, u),
       seller: { name: t.seller_name, phone: t.seller },
       buyer: { name: t.buyer_name, phone: t.buyer },
+      hostInfo,
       report: t.report_reason ? { by: t.report_by === t.seller ? t.seller_name : t.buyer_name, reason: t.report_reason } : null,
       messages: msgs.map(m => ({ mine: m.sender === u.phone, system: m.sender === 'system', name: m.name, text: m.body }))
     }
@@ -357,5 +364,72 @@ route('/api/trade/resolve', async (req, res) => {
   res.json(out);
 });
 
+
+// ---------- host powers: ban a user / remove coins (only on reported trades) ----------
+async function hostTarget(req, res) {
+  const u = await pinUser(req, res);
+  if (!u) return null;
+  if (!isHost(u)) { res.json({ success: false, msg: "Only the host can do this" }); return null; }
+  const role = req.body.target;
+  if (!['seller', 'buyer'].includes(role)) { res.json({ success: false, msg: "Invalid user" }); return null; }
+  return { u, role };
+}
+
+route('/api/host/ban', async (req, res) => {
+  const h = await hostTarget(req, res);
+  if (!h) return;
+  const ban = req.body.ban === true;
+  const out = await tx(async c => {
+    const tr = await c.query('SELECT * FROM trades WHERE id=$1 FOR UPDATE', [String(req.body.tradeId || '')]);
+    const t = tr.rows[0];
+    if (!t || !t.report_reason) return { success: false, msg: "This only works on reported trades" };
+    const phone = h.role === 'seller' ? t.seller : t.buyer;
+    if (isHost({ phone })) return { success: false, msg: "You can't do this to the host account" };
+    const nm = (await c.query('SELECT name FROM users WHERE phone=$1', [phone])).rows[0];
+    const name = nm ? nm.name : phone;
+    if (ban) {
+      // cancel their open orders and give back any MES locked in their sell orders
+      const oo = await c.query("UPDATE orders SET status='cancelled' WHERE owner_phone=$1 AND status='open' RETURNING type, mes", [phone]);
+      let back = 0;
+      oo.rows.forEach(x => { if (x.type === 'sell') back += n(x.mes); });
+      await lockUsers(c, [phone]);
+      await c.query('UPDATE users SET banned=true, coins=coins+$2 WHERE phone=$1', [phone, back]);
+      await c.query('DELETE FROM sessions WHERE phone=$1', [phone]);
+      await addMsg(c, t.id, 'system', "🚫 Host blocked " + name + "'s account.");
+    } else {
+      await c.query('UPDATE users SET banned=false WHERE phone=$1', [phone]);
+      await addMsg(c, t.id, 'system', "✅ Host unblocked " + name + "'s account.");
+    }
+    await c.query('INSERT INTO host_actions(host,target,trade_id,action,amount,created) VALUES($1,$2,$3,$4,$5,$6)',
+      [h.u.phone, phone, t.id, ban ? 'ban' : 'unban', null, Date.now()]);
+    return { success: true, msg: ban ? name + " is blocked" : name + " is unblocked" };
+  });
+  res.json(out);
+});
+
+route('/api/host/removecoins', async (req, res) => {
+  const h = await hostTarget(req, res);
+  if (!h) return;
+  const amount = round(Number(req.body.amount));
+  if (!(amount > 0) || !isFinite(amount) || amount > 1e12) return res.json({ success: false, msg: "Enter a valid amount" });
+  const out = await tx(async c => {
+    const tr = await c.query('SELECT * FROM trades WHERE id=$1 FOR UPDATE', [String(req.body.tradeId || '')]);
+    const t = tr.rows[0];
+    if (!t || !t.report_reason) return { success: false, msg: "This only works on reported trades" };
+    const phone = h.role === 'seller' ? t.seller : t.buyer;
+    if (isHost({ phone })) return { success: false, msg: "You can't do this to the host account" };
+    const m = await lockUsers(c, [phone]);
+    const target = m[phone];
+    if (!target) return { success: false, msg: "User not found" };
+    if (n(target.coins) < amount) return { success: false, msg: target.name + " only has " + n(target.coins) + " MES" };
+    await c.query('UPDATE users SET coins=coins-$1 WHERE phone=$2', [amount, phone]);
+    await addMsg(c, t.id, 'system', "🔥 Host removed " + amount + " MES from " + target.name + "'s account.");
+    await c.query('INSERT INTO host_actions(host,target,trade_id,action,amount,created) VALUES($1,$2,$3,$4,$5,$6)',
+      [h.u.phone, phone, t.id, 'remove_coins', amount, Date.now()]);
+    return { success: true, msg: "Removed " + amount + " MES from " + target.name };
+  });
+  res.json(out);
+});
+
 };
-    
+                       
