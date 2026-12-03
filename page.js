@@ -121,6 +121,15 @@ async function openMarket(m){
   $('postTitle').innerText=(m==='buy')?'Or post your own BUY order':'Or post your own SELL order';
   closeDetail();go('market');await loadMarket();
 }
+function seenText(o){
+  if(o.active)return '🟢 Active now';
+  if(o.ago===null)return '⚪ Offline';
+  let m=o.ago;
+  if(m<1)return '⚪ Seen just now';
+  if(m<60)return '⚪ Seen '+m+' min ago';
+  if(m<1440)return '⚪ Seen '+Math.floor(m/60)+' h ago';
+  return '⚪ Seen '+Math.floor(m/1440)+' days ago';
+}
 async function loadMarket(){
   let d=await post('/api/market/list',{type:(mode==='buy')?'sell':'buy'});
   let box=$('list');box.innerHTML='';
@@ -129,6 +138,7 @@ async function loadMarket(){
     let c=el('div','','ord');
     c.appendChild(el('b',o.ownerName));
     c.appendChild(el('small',' ('+o.ownerPhone+')'));
+    let st=el('div',seenText(o));st.style.fontSize='12px';st.style.color=o.active?'#00c853':'#aaa';c.appendChild(st);
     c.appendChild(el('div',o.mes+' MES @ KSh '+o.price+' each = KSh '+o.ksh));
     c.onclick=()=>pick(o);
     box.appendChild(c);
@@ -283,3 +293,4 @@ async function sendChat(){
 }
 </script></body></html>
 `;
+  
