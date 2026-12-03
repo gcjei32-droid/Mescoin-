@@ -188,6 +188,95 @@ app.get('/ads.txt', (req, res) => res.type('text/plain').send('google.com, pub-8
 const ADS = `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8670023382303401"
      crossorigin="anonymous"></script>`;
 
+// ---------- About / Privacy / Terms pages ----------
+const SITE = 'Mescoin';
+const CONTACT = String(process.env.CONTACT_EMAIL || '').trim();
+const UPDATED = 'December 2026';
+const contactLine = CONTACT
+  ? `<p>Questions? Contact us at <a href="mailto:${CONTACT}">${CONTACT}</a>.</p>`
+  : `<p>Questions? Message the Host inside the ${SITE} app.</p>`;
+
+function layout(title, body) {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title} - ${SITE}</title>
+${ADS}
+<style>
+  body{margin:0;background:#0a0a0a;color:#eee;font-family:Arial,sans-serif;line-height:1.6;}
+  .wrap{max-width:720px;margin:0 auto;padding:24px 18px;}
+  h1{color:#FFD700;} h2{color:#FFD700;margin-top:28px;font-size:20px;}
+  a{color:#FFD700;}
+  .card{background:#1b1b1b;border-radius:16px;padding:20px;}
+  .nav{text-align:center;padding:18px;font-size:14px;}
+  .nav a{margin:0 10px;text-decoration:none;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p><a href="/" style="text-decoration:none;">&larr; Back to ${SITE}</a></p>
+  <div class="card">
+    <h1>${title}</h1>
+    ${body}
+  </div>
+</div>
+<div class="nav"><a href="/about">About</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></div>
+</body>
+</html>`;
+}
+
+const aboutBody = `
+<p>${SITE} is a simple peer-to-peer platform where people can buy and sell MES coins with each other, with prices set in Kenyan shillings (KSh).</p>
+<h2>How it works</h2>
+<p>Create an account with your name, phone number and a 4-digit PIN. You can post an order to buy or sell MES, or accept someone else's order. Each trade has its own chat so the buyer and seller can talk and confirm payment.</p>
+<h2>Trade protection</h2>
+<p>If something goes wrong, either side can report the trade. The Host can then review the chat and help settle the dispute.</p>
+<h2>Our goal</h2>
+<p>To give people a simple, fair and transparent place to trade, built to work well on a phone.</p>
+${contactLine}`;
+
+const privacyBody = `
+<p><em>Last updated: ${UPDATED}</em></p>
+<p>This policy explains what information ${SITE} collects and how it is used.</p>
+<h2>Information we collect</h2>
+<p>When you create an account we collect your name, phone number and a PIN. Your PIN is stored in a scrambled (hashed) form, not as plain text. We also store your coin balance, your orders and trades, and the chat messages sent inside trades.</p>
+<h2>How we use it</h2>
+<p>We use this information to run your account, match buyers and sellers, show trade chats to the two people involved, and let the Host review reported trades. We do not sell your personal information.</p>
+<h2>Login sessions</h2>
+<p>When you log in, a session token is created so you stay signed in for a limited time. It expires automatically.</p>
+<h2>Advertising and cookies</h2>
+<p>We use Google AdSense to show ads. Google and its partners may use cookies to show ads based on your visits to this and other websites. You can learn how Google uses data and how to manage ad personalization at <a href="https://policies.google.com/technologies/ads" target="_blank" rel="noopener">policies.google.com/technologies/ads</a>.</p>
+<h2>Who can see your information</h2>
+<p>Your phone number and name may be shown to the other person in a trade. The Host can view a trade chat only when that trade has been reported.</p>
+<h2>Your choices</h2>
+<p>You can stop using ${SITE} at any time. To ask about your account data, contact us using the details below.</p>
+${contactLine}`;
+
+const termsBody = `
+<p><em>Last updated: ${UPDATED}</em></p>
+<p>By using ${SITE} you agree to these terms.</p>
+<h2>Eligibility</h2>
+<p>You must be 18 or older, or have permission from a parent or guardian, to use ${SITE}.</p>
+<h2>Your account</h2>
+<p>Keep your PIN private. You are responsible for activity on your account. Give accurate information when you sign up.</p>
+<h2>Trading</h2>
+<p>${SITE} connects buyers and sellers. Trades are agreed between the two users. Only send or confirm payment when you are sure of the other person. Report a trade if something is wrong.</p>
+<h2>No guarantee of value</h2>
+<p>MES coins have no guaranteed value. Prices are set by users. ${SITE} does not promise any profit or return.</p>
+<h2>Acceptable use</h2>
+<p>Do not use ${SITE} for fraud, harassment, illegal activity or to cheat other users. We may limit or close accounts that break these rules.</p>
+<h2>Disputes</h2>
+<p>The Host may review reported trades and make a decision to settle the dispute. Decisions are made using the information in the trade and its chat.</p>
+<h2>Changes</h2>
+<p>We may update these terms from time to time. Continuing to use ${SITE} means you accept the updated terms.</p>
+${contactLine}`;
+
+app.get('/about', (req, res) => res.send(layout('About', aboutBody)));
+app.get('/privacy', (req, res) => res.send(layout('Privacy Policy', privacyBody)));
+app.get('/terms', (req, res) => res.send(layout('Terms of Use', termsBody)));
+
 app.get('/', (req, res) => res.send(require('./page').replace('</head>', ADS + '</head>')));
 require('./routes')({ route, q, tx, lockUsers, addMsg, hashPin, authUser, newSession, sessionUser, pinUser, safe, round, n, mask, isHost, isParty, canSee, roleOf, loadTrade, tradeSummary, OPEN, HOST_PHONE, BONUS_MES });
 
