@@ -183,6 +183,8 @@ function tradeSummary(t, me) {
 }
 
 // ---------- Google AdSense ----------
+app.get('/ads.txt', (req, res) => res.type('text/plain').send('google.com, pub-8670023382303401, DIRECT, f08c47fec0942fa0'));
+
 const ADS = `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8670023382303401"
      crossorigin="anonymous"></script>`;
 
