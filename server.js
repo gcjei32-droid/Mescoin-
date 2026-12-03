@@ -45,12 +45,12 @@ async function initDb() {
     CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, phone TEXT NOT NULL, exp BIGINT NOT NULL);
     CREATE TABLE IF NOT EXISTS orders (
       id TEXT PRIMARY KEY, owner_phone TEXT NOT NULL, type TEXT NOT NULL,
-      mes NUMERIC(24,2) NOT NULL, price NUMERIC(24,2) NOT NULL, ksh NUMERIC(24,2) NOT NULL,
+      mes NUMERIC(24,2) NOT NULL, price NUMERIC(24,4) NOT NULL, ksh NUMERIC(24,2) NOT NULL,
       status TEXT NOT NULL, created BIGINT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS trades (
       id TEXT PRIMARY KEY, order_id TEXT NOT NULL, seller TEXT NOT NULL, buyer TEXT NOT NULL,
-      mes NUMERIC(24,2) NOT NULL, price NUMERIC(24,2) NOT NULL, ksh NUMERIC(24,2) NOT NULL,
+      mes NUMERIC(24,2) NOT NULL, price NUMERIC(24,4) NOT NULL, ksh NUMERIC(24,2) NOT NULL,
       status TEXT NOT NULL, report_by TEXT, report_reason TEXT, created BIGINT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS messages (
@@ -59,7 +59,13 @@ async function initDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_messages_trade ON messages(trade_id);
     CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, type);
+    CREATE TABLE IF NOT EXISTS price_history (id SERIAL PRIMARY KEY, price NUMERIC(24,4) NOT NULL, created BIGINT NOT NULL);
+    ALTER TABLE orders ALTER COLUMN price TYPE NUMERIC(24,4);
+    ALTER TABLE trades ALTER COLUMN price TYPE NUMERIC(24,4);
   `);
+  // First ever price (only runs when the history is empty). Change with START_PRICE in Render.
+  const startPrice = Math.max(0.01, Number(process.env.START_PRICE) || 1);
+  await q('INSERT INTO price_history(price,created) SELECT $1,$2 WHERE NOT EXISTS (SELECT 1 FROM price_history)', [startPrice, Date.now()]);
 }
 
 async function tx(fn) {
@@ -291,4 +297,3 @@ const PORT = process.env.PORT || 10000;
     app.listen(PORT, () => console.log('Running on ' + PORT + (useRedis() ? ' (Redis on)' : ' (Redis off)')));
   } catch (e) { console.error('Startup failed', e); process.exit(1); }
 })();
-  
