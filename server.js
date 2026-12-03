@@ -60,6 +60,7 @@ async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_messages_trade ON messages(trade_id);
     CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, type);
     CREATE TABLE IF NOT EXISTS price_history (id SERIAL PRIMARY KEY, price NUMERIC(24,4) NOT NULL, created BIGINT NOT NULL);
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen BIGINT NOT NULL DEFAULT 0;
     ALTER TABLE orders ALTER COLUMN price TYPE NUMERIC(24,4);
     ALTER TABLE trades ALTER COLUMN price TYPE NUMERIC(24,4);
   `);
@@ -297,3 +298,4 @@ const PORT = process.env.PORT || 10000;
     app.listen(PORT, () => console.log('Running on ' + PORT + (useRedis() ? ' (Redis on)' : ' (Redis off)')));
   } catch (e) { console.error('Startup failed', e); process.exit(1); }
 })();
+    
