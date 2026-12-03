@@ -3,6 +3,63 @@ const crypto = require('crypto');
 module.exports = function (ctx) {
   const { route, q, tx, lockUsers, addMsg, hashPin, authUser, newSession, sessionUser, pinUser, safe, round, n, mask, isHost, isParty, canSee, roleOf, loadTrade, tradeSummary, OPEN, HOST_PHONE, BONUS_MES } = ctx;
 
+// ---------- automatic market price ----------
+// The price moves with demand: more BUY orders than SELL orders pushes it up, more SELL than BUY pushes it down.
+const STEP_MS = 60 * 1000;      // the price can change at most once a minute
+const MAX_STEP = 0.02;          // and by at most 2% each time
+const MIN_PRICE = 0.01;
+const MAX_PRICE = 1000000;
+const USER_CAP = 100000;        // one user can only count this many MES per side (stops one person faking demand)
+const CHECK_MS = 15 * 1000;     // how often the server looks at the orders
+const r4 = x => Math.round(x * 10000) / 10000;
+let lastCheck = 0;
+
+async function updatePrice() {
+  await tx(async c => {
+    await c.query('SELECT pg_advisory_xact_lock(7001)');
+    const last = (await c.query('SELECT price, created FROM price_history ORDER BY id DESC LIMIT 1')).rows[0];
+    if (!last) return;
+    if (Date.now() - n(last.created) < STEP_MS) return;
+    const o = await c.query("SELECT type, owner_phone, SUM(mes) AS mes FROM orders WHERE status='open' GROUP BY type, owner_phone");
+    let buy = 0, sell = 0;
+    o.rows.forEach(x => {
+      const v = Math.min(n(x.mes), USER_CAP);
+      if (x.type === 'buy') buy += v; else sell += v;
+    });
+    const total = buy + sell;
+    if (!(total > 0)) return;                       // no orders: price stays where it is
+    const pressure = (buy - sell) / total;          // -1 (all sellers) ... +1 (all buyers)
+    const cur = n(last.price);
+    const next = Math.min(MAX_PRICE, Math.max(MIN_PRICE, r4(cur * (1 + pressure * MAX_STEP))));
+    if (next === cur) return;
+    await c.query('INSERT INTO price_history(price,created) VALUES($1,$2)', [next, Date.now()]);
+    await c.query('DELETE FROM price_history WHERE created < $1 AND id < (SELECT MAX(id) FROM price_history)', [Date.now() - 30 * 24 * 3600 * 1000]);
+  });
+}
+
+async function marketPrice() {
+  if (Date.now() - lastCheck > CHECK_MS) {
+    lastCheck = Date.now();
+    try { await updatePrice(); } catch (e) { console.error('price update failed', e.message); }
+  }
+  const r = await q('SELECT price FROM price_history ORDER BY id DESC LIMIT 1');
+  return r.rows[0] ? n(r.rows[0].price) : 1;
+}
+
+route('/api/price', async (req, res) => {
+  const price = await marketPrice();
+  const old = await q('SELECT price FROM price_history WHERE created <= $1 ORDER BY id DESC LIMIT 1', [Date.now() - 24 * 3600 * 1000]);
+  let base = old.rows[0] ? n(old.rows[0].price) : null;
+  if (base === null) {
+    const f = await q('SELECT price FROM price_history ORDER BY id ASC LIMIT 1');
+    base = f.rows[0] ? n(f.rows[0].price) : price;
+  }
+  const change = base > 0 ? Math.round((price - base) / base * 10000) / 100 : 0;
+  const h = await q('SELECT price FROM price_history ORDER BY id DESC LIMIT 60');
+  const history = h.rows.reverse().map(x => n(x.price));
+  res.json({ success: true, price, change, history });
+});
+
 // ---------- accounts ----------
 route('/api/signup', async (req, res) => {
   let { name, phone, pin } = req.body;
@@ -52,13 +109,14 @@ route('/api/send', async (req, res) => {
 // ---------- market ----------
 route('/api/market/post', async (req, res) => {
   const { type } = req.body;
-  const mes = round(Number(req.body.mes)), price = round(Number(req.body.price));
+  const mes = round(Number(req.body.mes));
   if (!['buy', 'sell'].includes(type)) return res.json({ success: false, msg: "Invalid order type" });
-  if (!(mes > 0) || !(price > 0) || mes > 1e9 || price > 1e6) return res.json({ success: false, msg: "Enter a valid amount and price" });
-  const ksh = round(mes * price);
-  if (!(ksh > 0)) return res.json({ success: false, msg: "Order too small" });
+  if (!(mes > 0) || mes > 1e9) return res.json({ success: false, msg: "Enter a valid amount of MES" });
   const u = await pinUser(req, res);
   if (!u) return;
+  const price = await marketPrice();
+  const ksh = round(mes * price);
+  if (!(ksh > 0)) return res.json({ success: false, msg: "Order too small" });
   const out = await tx(async c => {
     const m = await lockUsers(c, [u.phone]);
     let cur = m[u.phone];
@@ -71,8 +129,8 @@ route('/api/market/post', async (req, res) => {
     return {
       success: true,
       msg: type === 'sell'
-        ? "Order posted. Your " + mes + " MES is locked until someone accepts or you cancel."
-        : "Buy order posted. When a seller accepts, a chat will open and you pay them by M-Pesa.",
+        ? "Order posted. Your " + mes + " MES is locked until someone accepts or you cancel. The price is set by the market when the trade starts."
+        : "Buy order posted. When a seller accepts, a chat will open and you pay them by M-Pesa. The price is set by the market when the trade starts.",
       user: safe(cur)
     };
   });
@@ -84,19 +142,25 @@ route('/api/market/list', async (req, res) => {
   if (!u) return;
   const type = req.body.type;
   if (!['buy', 'sell'].includes(type)) return res.json({ orders: [] });
+  const price = await marketPrice();
   const r = await q(`SELECT o.*, w.name AS owner_name FROM orders o JOIN users w ON w.phone=o.owner_phone
     WHERE o.status='open' AND o.type=$1 AND o.owner_phone<>$2 ORDER BY o.created DESC LIMIT 50`, [type, u.phone]);
-  res.json({ orders: r.rows.map(o => ({ id: o.id, ownerName: o.owner_name, ownerPhone: mask(o.owner_phone), type: o.type, mes: n(o.mes), price: n(o.price), ksh: n(o.ksh) })) });
+  res.json({ price, orders: r.rows.map(o => ({ id: o.id, ownerName: o.owner_name, ownerPhone: mask(o.owner_phone), type: o.type, mes: n(o.mes), price, ksh: round(n(o.mes) * price) })) });
 });
 
 route('/api/market/accept', async (req, res) => {
   const taker = await pinUser(req, res);
   if (!taker) return;
+  const price = await marketPrice();
+  const seen = Number(req.body.price);
   const out = await tx(async c => {
     const orr = await c.query('SELECT * FROM orders WHERE id=$1 FOR UPDATE', [String(req.body.orderId || '')]);
     const o = orr.rows[0];
     if (!o || o.status !== 'open') return { success: false, refresh: true, msg: "Order no longer available" };
     if (o.owner_phone === taker.phone) return { success: false, msg: "You can't accept your own order" };
+    if (seen > 0 && Math.abs(price - seen) / seen > 0.02) return { success: false, refresh: true, msg: "Price changed to KSh " + price + " per MES. Please check and try again." };
+    const ksh = round(n(o.mes) * price);
+    if (!(ksh > 0)) return { success: false, msg: "Order too small" };
     const m = await lockUsers(c, [o.owner_phone, taker.phone]);
     let seller, buyer, takerRow = m[taker.phone];
     if (o.type === 'sell') {
@@ -106,11 +170,11 @@ route('/api/market/accept', async (req, res) => {
       if (n(takerRow.coins) < n(o.mes)) return { success: false, msg: "Not enough MES" };
       takerRow = (await c.query('UPDATE users SET coins=coins-$1 WHERE phone=$2 RETURNING *', [o.mes, taker.phone])).rows[0];
     }
-    await c.query("UPDATE orders SET status='in_trade' WHERE id=$1", [o.id]);
+    await c.query("UPDATE orders SET status='in_trade', price=$1, ksh=$2 WHERE id=$3", [price, ksh, o.id]);
     const id = crypto.randomBytes(8).toString('hex');
     await c.query(`INSERT INTO trades(id,order_id,seller,buyer,mes,price,ksh,status,created) VALUES($1,$2,$3,$4,$5,$6,$7,'active',$8)`,
-      [id, o.id, seller, buyer, o.mes, o.price, o.ksh, Date.now()]);
-    await addMsg(c, id, 'system', "Trade started. " + n(o.mes) + " MES is locked in escrow. Buyer: pay KSh " + n(o.ksh) + " to the seller by M-Pesa, then tap I HAVE PAID. Seller: release only after you receive the money.");
+      [id, o.id, seller, buyer, o.mes, price, ksh, Date.now()]);
+    await addMsg(c, id, 'system', "Trade started at the market price of KSh " + price + " per MES. " + n(o.mes) + " MES is locked in escrow. Buyer: pay KSh " + ksh + " to the seller by M-Pesa, then tap I HAVE PAID. Seller: release only after you receive the money.");
     return { success: true, msg: "Trade started", tradeId: id, user: safe(takerRow) };
   });
   res.json(out);
@@ -119,8 +183,9 @@ route('/api/market/accept', async (req, res) => {
 route('/api/market/mine', async (req, res) => {
   const u = await sessionUser(req, res);
   if (!u) return;
+  const price = await marketPrice();
   const r = await q("SELECT * FROM orders WHERE status='open' AND owner_phone=$1 ORDER BY created DESC", [u.phone]);
-  res.json({ orders: r.rows.map(o => ({ id: o.id, type: o.type, mes: n(o.mes), price: n(o.price), ksh: n(o.ksh) })) });
+  res.json({ price, orders: r.rows.map(o => ({ id: o.id, type: o.type, mes: n(o.mes), price, ksh: round(n(o.mes) * price) })) });
 });
 
 route('/api/market/cancel', async (req, res) => {
@@ -284,4 +349,4 @@ route('/api/trade/resolve', async (req, res) => {
 });
 
 };
-         
+  
