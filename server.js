@@ -198,6 +198,51 @@ app.get('/ads.txt', (req, res) => res.type('text/plain').send('google.com, pub-8
 const ADS = `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8670023382303401"
      crossorigin="anonymous"></script>`;
 
+// ---------- PWA (installable app) ----------
+app.get('/manifest.json', (req, res) => res.type('application/manifest+json').send(JSON.stringify({
+  name: 'Mescoin',
+  short_name: 'Mescoin',
+  start_url: '/',
+  scope: '/',
+  display: 'standalone',
+  background_color: '#0a0a0a',
+  theme_color: '#0a0a0a',
+  icons: [
+    { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
+    { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }
+  ]
+})));
+app.get('/sw.js', (req, res) => res.type('application/javascript').send("self.addEventListener('fetch',function(){});"));
+app.get('/icon-192.png', (req, res) => res.sendFile(__dirname + '/icon-192.png'));
+app.get('/icon-512.png', (req, res) => res.sendFile(__dirname + '/icon-512.png'));
+
+const PWA = `<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<script>
+if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
+var deferredPrompt;
+function mkBtn(t, fn) {
+  var b = document.createElement('button');
+  b.textContent = t;
+  b.style.cssText = 'position:fixed;bottom:16px;left:16px;right:16px;z-index:9999;padding:14px;border:none;border-radius:12px;background:#FFD700;color:#000;font-weight:bold;font-size:16px';
+  b.onclick = function () { fn(b); };
+  if (document.body) document.body.appendChild(b);
+  else document.addEventListener('DOMContentLoaded', function () { document.body.appendChild(b); });
+}
+var isStandalone = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone;
+if (!isStandalone) {
+  window.addEventListener('beforeinstallprompt', function (e) {
+    e.preventDefault();
+    deferredPrompt = e;
+    mkBtn('Install Mescoin App', function (b) { deferredPrompt.prompt(); b.remove(); });
+  });
+  if (/iphone|ipad/i.test(navigator.userAgent)) {
+    mkBtn('Install: tap Share, then Add to Home Screen', function (b) { b.remove(); });
+  }
+}
+</script>`;
+
 // ---------- About / Privacy / Terms pages ----------
 const SITE = 'Mescoin';
 const CONTACT = String(process.env.CONTACT_EMAIL || '').trim();
@@ -287,7 +332,7 @@ app.get('/about', (req, res) => res.send(layout('About', aboutBody)));
 app.get('/privacy', (req, res) => res.send(layout('Privacy Policy', privacyBody)));
 app.get('/terms', (req, res) => res.send(layout('Terms of Use', termsBody)));
 
-app.get('/', (req, res) => res.send(require('./page').replace('</head>', ADS + '</head>')));
+app.get('/', (req, res) => res.send(require('./page').replace('</head>', ADS + PWA + '</head>')));
 require('./routes')({ route, q, tx, lockUsers, addMsg, hashPin, authUser, newSession, sessionUser, pinUser, safe, round, n, mask, isHost, isParty, canSee, roleOf, loadTrade, tradeSummary, OPEN, HOST_PHONE, BONUS_MES });
 
 const PORT = process.env.PORT || 10000;
@@ -301,3 +346,4 @@ const PORT = process.env.PORT || 10000;
     app.listen(PORT, () => console.log('Running on ' + PORT + (useRedis() ? ' (Redis on)' : ' (Redis off)')));
   } catch (e) { console.error('Startup failed', e); process.exit(1); }
 })();
+          
