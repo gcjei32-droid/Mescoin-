@@ -249,7 +249,8 @@ function renderTrade(t){
     ch.scrollTop=ch.scrollHeight;
   }
   $('chatRow').style.display=t.open?'flex':'none';
-  let key=t.status+t.role;
+  let hi=t.hostInfo?(t.hostInfo.seller.banned+'|'+t.hostInfo.seller.coins+'|'+t.hostInfo.buyer.banned+'|'+t.hostInfo.buyer.coins):'';
+  let key=t.status+t.role+hi;
   if(key!==lastKey){lastKey=key;buildActions(t);}
 }
 function buildActions(t){
@@ -270,7 +271,32 @@ function buildActions(t){
     box.appendChild(btn('RELEASE MES TO BUYER','green',()=>{if(confirm('Release MES to the buyer?'))tradeDo('/api/trade/resolve',{action:'release',pin:$('tPin').value});}));
     box.appendChild(btn('REFUND MES TO SELLER','yellow',()=>{if(confirm('Refund MES to the seller?'))tradeDo('/api/trade/resolve',{action:'refund',pin:$('tPin').value});}));
   }
+  if(t.role==='host'&&t.hostInfo){
+    needPin=true;
+    box.appendChild(el('h4','Punish users (needs your PIN)'));
+    ['seller','buyer'].forEach(r=>{
+      let p=t[r],h=t.hostInfo[r];
+      let c=el('div','','box');
+      c.appendChild(el('b',p.name+' ('+r+')'));
+      c.appendChild(el('div',h.coins+' MES in account'+(h.banned?' - 🚫 BLOCKED':'')));
+      c.appendChild(btn(h.banned?'✅ UNBAN USER':'🚫 BAN USER',h.banned?'green':'red',()=>hostBan(r,!h.banned)));
+      c.appendChild(btn('🔥 REMOVE COINS','yellow',()=>hostRemove(r,h.coins)));
+      box.appendChild(c);
+    });
+  }
   $('tPin').style.display=needPin?'block':'none';
+}
+function hostBan(role,ban){
+  if(!confirm((ban?'Ban this user? They will not be able to log in or trade.':'Unban this user?')))return;
+  tradeDo('/api/host/ban',{target:role,ban:ban,pin:$('tPin').value});
+}
+function hostRemove(role,max){
+  let a=prompt('How many MES to remove? (user has '+max+' MES)');
+  if(a===null)return;
+  a=parseFloat(a);
+  if(!(a>0)){alert('Enter a valid amount');return;}
+  if(!confirm('Remove '+a+' MES from this user? This cannot be undone.'))return;
+  tradeDo('/api/host/removecoins',{target:role,amount:a,pin:$('tPin').value});
 }
 async function tradeDo(path,extra){
   extra.tradeId=curTrade;
