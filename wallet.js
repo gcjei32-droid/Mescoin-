@@ -1,6 +1,8 @@
 // wallet.js - KSh wallet: Deposit (paste M-Pesa message) and Withdraw (host approves)
 // KSh balance is separate from MES coins. No changes needed in page.js or routes.js.
 
+const crypto = require('crypto');
+
 function init(ctx) {
   const { route, q, tx, lockUsers, sessionUser, pinUser, safe, round, n, isHost, HOST_PHONE } = ctx;
   const DEPOSIT_PHONE = String(process.env.DEPOSIT_PHONE || HOST_PHONE || '').trim();
@@ -92,6 +94,37 @@ function init(ctx) {
     });
     if (!r.ok) return res.json({ success: false, msg: 'Not enough balance. You can withdraw up to KSh ' + round(Math.max(0, r.free)) + '.' });
     res.json({ success: true, msg: 'Withdrawal requested. Waiting for host approval.', ksh: round(n(r.me.ksh)) });
+  });
+
+  // ---------- instant buy: buyer pays with KSh balance and gets MES at once ----------
+  w('/api/market/buynow', async (req, res) => {
+    const buyer = await pinUser(req, res); if (!buyer) return;
+    const pr = await q('SELECT price FROM price_history ORDER BY id DESC LIMIT 1');
+    const price = pr.rows[0] ? n(pr.rows[0].price) : 1;
+    const seen = n(req.body.price);
+    const out = await tx(async c => {
+      const o = (await c.query('SELECT * FROM orders WHERE id=$1 FOR UPDATE', [String(req.body.orderId || '')])).rows[0];
+      if (!o || o.status !== 'open' || o.type !== 'sell') return { success: false, refresh: true, msg: 'Order no longer available' };
+      if (o.owner_phone === buyer.phone) return { success: false, msg: "You can't buy your own order" };
+      if (seen > 0 && Math.abs(price - seen) / seen > 0.02) return { success: false, refresh: true, msg: 'Price changed to KSh ' + price + ' per MES. Please check and try again.' };
+      const ksh = round(n(o.mes) * price);
+      if (!(ksh > 0)) return { success: false, msg: 'Order too small' };
+      const L = await lockUsers(c, [o.owner_phone, buyer.phone]);
+      const b = L[buyer.phone], s = L[o.owner_phone];
+      if (!b || !s) return { success: false, msg: 'User not found' };
+      if (n(b.ksh) < ksh) return { success: false, msg: 'Not enough KSh. You need KSh ' + ksh + ' but have KSh ' + round(n(b.ksh)) + '. Deposit KSh first.' };
+      await c.query('UPDATE users SET ksh=ksh-$1 WHERE phone=$2', [ksh, buyer.phone]);
+      await c.query('UPDATE users SET ksh=ksh+$1 WHERE phone=$2', [ksh, o.owner_phone]);
+      const nb = (await c.query('UPDATE users SET coins=coins+$1 WHERE phone=$2 RETURNING *', [o.mes, buyer.phone])).rows[0];
+      await c.query("UPDATE orders SET status='done', price=$1, ksh=$2 WHERE id=$3", [price, ksh, o.id]);
+      const id = crypto.randomBytes(8).toString('hex');
+      await c.query("INSERT INTO trades(id,order_id,seller,buyer,mes,price,ksh,status,created) VALUES($1,$2,$3,$4,$5,$6,$7,'completed',$8)",
+        [id, o.id, o.owner_phone, buyer.phone, o.mes, price, ksh, Date.now()]);
+      await c.query('INSERT INTO messages(trade_id,sender,name,body,created) VALUES($1,$2,$3,$4,$5)',
+        [id, 'system', 'System', '✅ Instant buy: ' + b.name + ' bought ' + n(o.mes) + ' MES from ' + s.name + ' for KSh ' + ksh + ' at KSh ' + price + ' per MES.', Date.now()]);
+      return { success: true, msg: 'Bought ' + n(o.mes) + ' MES for KSh ' + ksh, user: safe(nb) };
+    });
+    res.json(out);
   });
 
   // ---------- host: list pending ----------
@@ -290,9 +323,27 @@ async function openHostPay(){
     wv.appendChild(c);
   });
 }
+// instant buy: when buying from a seller, pay with the KSh balance and get MES at once
+var _pick=pick;
+pick=function(o){
+  _pick(o);
+  if(mode==='buy'){
+    $('detailText').innerText='Buy '+o.mes+' MES from '+o.ownerName+' for KSh '+o.ksh+' (KSh '+o.price+' per MES). The KSh is taken from your KSh balance ('+kb.innerText+') and the MES is added to your coins right away. Enter your PIN to confirm.';
+  }
+};
+var _accept=acceptOrder;
+acceptOrder=async function(){
+  if(mode!=='buy')return _accept();
+  if(!cur)return;
+  var d=await post('/api/market/buynow',{orderId:cur.id,price:cur.price,pin:$('acceptPin').value});
+  note(d.msg);$('acceptPin').value='';
+  if(d.success){show(d.user);closeDetail();loadMarket();return;}
+  if(d.refresh){closeDetail();loadMarket();}
+};
 window.openWallet=openWallet;window.openHostPay=openHostPay;
 })();
 </script>`;
 
 module.exports = init;
 module.exports.ui = ui;
+  
