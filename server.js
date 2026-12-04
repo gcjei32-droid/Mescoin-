@@ -110,8 +110,7 @@ function checkPin(pin, stored) {
   const [salt, hash] = String(stored).split(':');
   if (!salt || !hash) return false;
   return crypto.timingSafeEqual(crypto.scryptSync(String(pin), salt, 32), Buffer.from(hash, 'hex'));
-}
-
+  }
 // ---------- PIN lockout (Redis) + sessions ----------
 const mem = {};
 const locked = async p => {
@@ -332,8 +331,17 @@ app.get('/about', (req, res) => res.send(layout('About', aboutBody)));
 app.get('/privacy', (req, res) => res.send(layout('Privacy Policy', privacyBody)));
 app.get('/terms', (req, res) => res.send(layout('Terms of Use', termsBody)));
 
-app.get('/', (req, res) => res.send(require('./page').replace('</head>', ADS + PWA + '</head>')));
+// Main page: adds ads, PWA install, and the wallet (deposit/withdraw) screens
+app.get('/', (req, res) => res.send(
+  require('./page')
+    .replace('</head>', ADS + PWA + '</head>')
+    .replace('</body>', () => require('./wallet').ui + '</body>')
+));
+
 require('./routes')({ route, q, tx, lockUsers, addMsg, hashPin, authUser, newSession, sessionUser, pinUser, safe, round, n, mask, isHost, isParty, canSee, roleOf, loadTrade, tradeSummary, OPEN, HOST_PHONE, BONUS_MES });
+
+// Wallet: KSh deposits and withdrawals
+require('./wallet')({ route, q, tx, lockUsers, sessionUser, pinUser, safe, round, n, isHost, HOST_PHONE });
 
 const PORT = process.env.PORT || 10000;
 (async () => {
@@ -346,4 +354,3 @@ const PORT = process.env.PORT || 10000;
     app.listen(PORT, () => console.log('Running on ' + PORT + (useRedis() ? ' (Redis on)' : ' (Redis off)')));
   } catch (e) { console.error('Startup failed', e); process.exit(1); }
 })();
-          
