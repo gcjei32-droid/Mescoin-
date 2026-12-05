@@ -4,7 +4,7 @@ const { Pool } = require('pg');
 const { createClient } = require('redis');
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
 
 const HOST_PHONE = String(process.env.HOST_PHONE || '').trim();
 const BONUS_MES = 100000000;
@@ -110,7 +110,7 @@ function checkPin(pin, stored) {
   const [salt, hash] = String(stored).split(':');
   if (!salt || !hash) return false;
   return crypto.timingSafeEqual(crypto.scryptSync(String(pin), salt, 32), Buffer.from(hash, 'hex'));
-}
+  }
 
 // ---------- PIN lockout (Redis) + sessions ----------
 const mem = {};
@@ -350,7 +350,7 @@ require('./routes')({ route, q, tx, lockUsers, addMsg, hashPin, authUser, newSes
 require('./wallet')({ route, q, tx, lockUsers, sessionUser, pinUser, safe, round, n, isHost, HOST_PHONE });
 
 // Shop: host-only listings with call / WhatsApp / SMS contact
-require('./shop')({ route, q, tx, lockUsers, sessionUser, pinUser, safe, round, n, isHost, HOST_PHONE });
+require('./shop')({ app, route, q, tx, lockUsers, sessionUser, pinUser, safe, round, n, isHost, HOST_PHONE });
 
 const PORT = process.env.PORT || 10000;
 (async () => {
@@ -363,4 +363,3 @@ const PORT = process.env.PORT || 10000;
     app.listen(PORT, () => console.log('Running on ' + PORT + (useRedis() ? ' (Redis on)' : ' (Redis off)')));
   } catch (e) { console.error('Startup failed', e); process.exit(1); }
 })();
-  
