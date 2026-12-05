@@ -1,9 +1,9 @@
-// shop.js - Host-only shop. The host posts items with a contact number.
+// shop.js - Host-only shop with photos. The host posts items (up to 3 photos) with a contact number.
 // Buyers tap Call / WhatsApp / SMS and agree the deal and payment outside the app.
 // Same pattern as wallet.js. No changes needed in page.js or routes.js.
 
 function init(ctx) {
-  const { route, q, sessionUser, isHost, round, n, HOST_PHONE } = ctx;
+  const { app, route, q, tx, sessionUser, isHost, round, n, HOST_PHONE } = ctx;
 
   const ready = q(`
     CREATE TABLE IF NOT EXISTS shop_items (
@@ -20,6 +20,14 @@ function init(ctx) {
       expires BIGINT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_shop_expires ON shop_items(expires);
+    CREATE TABLE IF NOT EXISTS shop_images (
+      id SERIAL PRIMARY KEY,
+      item_id INTEGER NOT NULL,
+      pos INTEGER NOT NULL DEFAULT 0,
+      data BYTEA NOT NULL,
+      created BIGINT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_shop_images_item ON shop_images(item_id);
   `);
   ready.catch(e => console.error('shop tables failed', e.message));
 
@@ -41,19 +49,55 @@ function init(ctx) {
   }
 
   const DAY = 24 * 60 * 60 * 1000;
+  const MAX_IMAGES = 3;
+  const MAX_IMAGE_BYTES = 400000;
+
+  // ---------- serve a photo (an <img> tag cannot send a token, so this is public) ----------
+  app.get('/api/shop/img/:id', async (req, res) => {
+    try {
+      await ready;
+      const r = await q('SELECT data FROM shop_images WHERE id=$1', [parseInt(req.params.id, 10) || 0]);
+      if (!r.rows[0]) return res.status(404).end();
+      res.set({
+        'Content-Type': 'image/jpeg',
+        'Cache-Control': 'public, max-age=86400, immutable',
+        'X-Content-Type-Options': 'nosniff'
+      });
+      res.send(r.rows[0].data);
+    } catch (e) {
+      console.error('shop img', e.message);
+      res.status(500).end();
+    }
+  });
 
   // ---------- anyone logged in: list items ----------
   w('/api/shop/list', async (req, res) => {
     const u = await sessionUser(req, res); if (!u) return;
-    q('DELETE FROM shop_items WHERE expires < $1', [Date.now() - 7 * DAY]).catch(() => {});
-    const r = await q('SELECT * FROM shop_items WHERE expires > $1 ORDER BY id DESC LIMIT 100', [Date.now()]);
+
+    // tidy up: remove items expired for over 7 days, and their photos
+    (async () => {
+      await q('DELETE FROM shop_items WHERE expires < $1', [Date.now() - 7 * DAY]);
+      await q('DELETE FROM shop_images WHERE item_id NOT IN (SELECT id FROM shop_items)');
+    })().catch(() => {});
+
+    const r = await q(
+      'SELECT id,title,description,price,currency,contact,status FROM shop_items WHERE expires > $1 ORDER BY id DESC LIMIT 100',
+      [Date.now()]
+    );
+    const ids = r.rows.map(x => x.id);
+    const im = ids.length
+      ? await q('SELECT id,item_id FROM shop_images WHERE item_id = ANY($1) ORDER BY pos, id', [ids])
+      : { rows: [] };
+    const map = {};
+    im.rows.forEach(x => { (map[x.item_id] = map[x.item_id] || []).push('/api/shop/img/' + x.id); });
+
     res.json({
       success: true,
       isHost: isHost(u),
       items: r.rows.map(x => ({
         id: x.id, title: x.title, description: x.description,
         price: x.price === null ? null : n(x.price), currency: x.currency,
-        contact: x.contact, imageUrl: x.image_url, status: x.status
+        contact: x.contact, status: x.status, images: map[x.id] || []
       }))
     });
   });
@@ -76,15 +120,29 @@ function init(ctx) {
     const contact = normPhone(req.body.contact || h.phone || HOST_PHONE);
     if (!contact) return res.json({ success: false, msg: 'Enter a valid phone number, e.g. 0712345678' });
 
-    const image = String(req.body.imageUrl || '').trim();
-    if (image && !/^https:\/\/[^\s]{3,480}$/.test(image)) {
-      return res.json({ success: false, msg: 'Image link must start with https://' });
+    // photos: JPEG data URLs made by the app (it resizes them first)
+    const raw = Array.isArray(req.body.images) ? req.body.images.slice(0, MAX_IMAGES) : [];
+    const bufs = [];
+    for (const s of raw) {
+      const m = /^data:image\/jpeg;base64,([A-Za-z0-9+\/=]+)$/.exec(String(s || ''));
+      if (!m) return res.json({ success: false, msg: 'Photos must be JPEG images' });
+      const b = Buffer.from(m[1], 'base64');
+      if (b.length < 100 || b.length > MAX_IMAGE_BYTES || b[0] !== 0xFF || b[1] !== 0xD8 || b[2] !== 0xFF) {
+        return res.json({ success: false, msg: 'A photo is too large or not valid. Try a different one.' });
+      }
+      bufs.push(b);
     }
 
-    await q(
-      'INSERT INTO shop_items(host_phone,title,description,price,currency,contact,image_url,created,expires) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-      [h.phone, title, description, price, currency, contact, image, Date.now(), Date.now() + 30 * DAY]
-    );
+    await tx(async c => {
+      const ins = await c.query(
+        'INSERT INTO shop_items(host_phone,title,description,price,currency,contact,created,expires) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id',
+        [h.phone, title, description, price, currency, contact, Date.now(), Date.now() + 30 * DAY]
+      );
+      const id = ins.rows[0].id;
+      for (let i = 0; i < bufs.length; i++) {
+        await c.query('INSERT INTO shop_images(item_id,pos,data,created) VALUES($1,$2,$3,$4)', [id, i, bufs[i], Date.now()]);
+      }
+    });
     res.json({ success: true, msg: 'Item posted' });
   });
 
@@ -100,14 +158,7 @@ function init(ctx) {
     );
     res.json(r.rowCount ? { success: true, msg: 'Updated' } : { success: false, msg: 'Item not found' });
   });
-
-  // ---------- host only: delete ----------
-  w('/api/shop/delete', async (req, res) => {
-    const h = await hostSession(req, res); if (!h) return;
-    const r = await q('DELETE FROM shop_items WHERE id=$1 AND host_phone=$2', [parseInt(req.body.id, 10) || 0, h.phone]);
-    res.json(r.rowCount ? { success: true, msg: 'Deleted' } : { success: false, msg: 'Item not found' });
-  });
-}
+  }
 
 // ---------- front-end (added to the page by server.js) ----------
 // Note: no backticks, no dollar-brace and no backslashes inside this string.
@@ -124,6 +175,7 @@ home.insertBefore(sb,anchor);
 var _go=go;go=function(v){_go(v);sv.style.display=(v==='shop')?'block':'none';};
 
 var STATUS={available:'🟢 Available',reserved:'🟡 Reserved',sold:'🔴 Sold'};
+var MAXPHOTOS=3;
 
 function field(type,ph){var i=document.createElement('input');i.type=type;i.placeholder=ph;return i;}
 function link(txt,href,bg,newTab){
@@ -132,6 +184,32 @@ function link(txt,href,bg,newTab){
   if(newTab){a.target='_blank';a.rel='noopener';}
   a.style.cssText='display:inline-block;margin:8px 8px 0 0;padding:10px 14px;border-radius:8px;color:#fff;text-decoration:none;font-weight:bold;background:'+bg;
   return a;
+}
+
+// shrink a photo to a small JPEG before sending it
+function resizeFile(file){
+  return new Promise(function(resolve,reject){
+    var url=URL.createObjectURL(file);
+    var img=new Image();
+    img.onload=function(){
+      var tries=[[800,0.7],[640,0.55],[480,0.5]],out='';
+      for(var i=0;i<tries.length;i++){
+        var sc=Math.min(1,tries[i][0]/Math.max(img.width,img.height));
+        var cv=document.createElement('canvas');
+        cv.width=Math.max(1,Math.round(img.width*sc));
+        cv.height=Math.max(1,Math.round(img.height*sc));
+        var cx=cv.getContext('2d');
+        cx.fillStyle='#ffffff';cx.fillRect(0,0,cv.width,cv.height);
+        cx.drawImage(img,0,0,cv.width,cv.height);
+        out=cv.toDataURL('image/jpeg',tries[i][1]);
+        if(out.length<400000)break;
+      }
+      URL.revokeObjectURL(url);
+      resolve(out);
+    };
+    img.onerror=function(){URL.revokeObjectURL(url);reject(new Error('bad image'));};
+    img.src=url;
+  });
 }
 
 function postForm(){
@@ -147,12 +225,53 @@ function postForm(){
     var o=document.createElement('option');o.value=c[0];o.textContent=c[1];cu.appendChild(o);
   });
   var ph=field('tel','Contact phone (empty = your number)');
-  var im=field('text','Image link (optional, https://...)');
-  f.appendChild(t);f.appendChild(ds);f.appendChild(pr);f.appendChild(cu);f.appendChild(ph);f.appendChild(im);
+
+  // photos
+  var picked=[];
+  var fi=document.createElement('input');
+  fi.type='file';fi.accept='image/*';fi.multiple=true;
+  var prev=el('div','');
+  prev.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin:6px 0';
+  function drawPrev(){
+    prev.innerHTML='';
+    picked.forEach(function(p,i){
+      var wrap=document.createElement('div');
+      wrap.style.position='relative';
+      var im=document.createElement('img');
+      im.src=p;
+      im.style.cssText='width:80px;height:80px;object-fit:cover;border-radius:8px';
+      var x=document.createElement('button');
+      x.textContent='✕';
+      x.style.cssText='position:absolute;top:-6px;right:-6px;width:24px;height:24px;border:none;border-radius:12px;background:#d32f2f;color:#fff;font-weight:bold;padding:0';
+      x.onclick=function(){picked.splice(i,1);drawPrev();};
+      wrap.appendChild(im);wrap.appendChild(x);prev.appendChild(wrap);
+    });
+  }
+  fi.onchange=async function(){
+    var files=Array.prototype.slice.call(fi.files);
+    for(var i=0;i<files.length&&picked.length<MAXPHOTOS;i++){
+      try{picked.push(await resizeFile(files[i]));}
+      catch(e){note('Could not read one of the photos');}
+    }
+    if(files.length+picked.length>MAXPHOTOS&&picked.length>=MAXPHOTOS)note('Up to '+MAXPHOTOS+' photos');
+    fi.value='';
+    drawPrev();
+  };
+
+  f.appendChild(t);f.appendChild(ds);f.appendChild(pr);f.appendChild(cu);f.appendChild(ph);
+  f.appendChild(el('p','Photos (up to '+MAXPHOTOS+')'));
+  f.appendChild(fi);f.appendChild(prev);
+
+  var busy=false;
   f.appendChild(btn('POST ITEM','green',async function(){
-    var r=await post('/api/shop/post',{title:t.value,description:ds.value,price:pr.value,currency:cu.value,contact:ph.value,imageUrl:im.value});
-    note(r.msg);
-    if(r.success)openShop();
+    if(busy)return;
+    busy=true;
+    try{
+      var r=await post('/api/shop/post',{title:t.value,description:ds.value,price:pr.value,currency:cu.value,contact:ph.value,images:picked});
+      note(r.msg);
+      if(r.success)openShop();
+    }catch(e){note('Could not post. Try again with smaller photos.');}
+    busy=false;
   }));
   return f;
 }
@@ -165,12 +284,17 @@ async function hostAct(path,body){
 
 function card(x,host){
   var c=el('div','','box');
-  if(x.imageUrl){
-    var im=document.createElement('img');
-    im.src=x.imageUrl;
-    im.style.cssText='width:100%;border-radius:10px;margin-bottom:6px';
-    im.onerror=function(){im.remove();};
-    c.appendChild(im);
+  if(x.images&&x.images.length){
+    var gal=el('div','');
+    gal.style.cssText='display:flex;gap:8px;overflow-x:auto;scroll-snap-type:x mandatory;margin-bottom:8px';
+    x.images.forEach(function(u){
+      var im=document.createElement('img');
+      im.src=u;im.loading='lazy';
+      im.style.cssText='flex:0 0 auto;width:'+(x.images.length===1?'100%':'85%')+';height:220px;object-fit:cover;border-radius:10px;scroll-snap-align:start';
+      im.onclick=function(){window.open(u,'_blank');};
+      gal.appendChild(im);
+    });
+    c.appendChild(gal);
   }
   c.appendChild(el('b',x.title));
   var price=x.price===null?'Negotiable':(x.currency==='MES'?x.price+' MES':'KSh '+x.price);
@@ -229,4 +353,3 @@ window.openShop=openShop;
 
 module.exports = init;
 module.exports.ui = ui;
-    
