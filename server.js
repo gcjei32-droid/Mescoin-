@@ -99,9 +99,8 @@ async function addMsg(c, tid, from, text) {
     }
   }
   await c.query('INSERT INTO messages(trade_id,sender,name,body,created) VALUES($1,$2,$3,$4,$5)', [tid, from, name, text, Date.now()]);
-}
-
-// ---------- PIN hashing ----------
+  }
+  // ---------- PIN hashing ----------
 function hashPin(pin) {
   const salt = crypto.randomBytes(16).toString('hex');
   return salt + ':' + crypto.scryptSync(pin, salt, 32).toString('hex');
@@ -110,7 +109,7 @@ function checkPin(pin, stored) {
   const [salt, hash] = String(stored).split(':');
   if (!salt || !hash) return false;
   return crypto.timingSafeEqual(crypto.scryptSync(String(pin), salt, 32), Buffer.from(hash, 'hex'));
-  }
+}
 
 // ---------- PIN lockout (Redis) + sessions ----------
 const mem = {};
@@ -363,3 +362,4 @@ const PORT = process.env.PORT || 10000;
     app.listen(PORT, () => console.log('Running on ' + PORT + (useRedis() ? ' (Redis on)' : ' (Redis off)')));
   } catch (e) { console.error('Startup failed', e); process.exit(1); }
 })();
+  
