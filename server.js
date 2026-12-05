@@ -110,7 +110,8 @@ function checkPin(pin, stored) {
   const [salt, hash] = String(stored).split(':');
   if (!salt || !hash) return false;
   return crypto.timingSafeEqual(crypto.scryptSync(String(pin), salt, 32), Buffer.from(hash, 'hex'));
-  }
+}
+
 // ---------- PIN lockout (Redis) + sessions ----------
 const mem = {};
 const locked = async p => {
@@ -304,6 +305,8 @@ const privacyBody = `
 <p>We use Google AdSense to show ads. Google and its partners may use cookies to show ads based on your visits to this and other websites. You can learn how Google uses data and how to manage ad personalization at <a href="https://policies.google.com/technologies/ads" target="_blank" rel="noopener">policies.google.com/technologies/ads</a>.</p>
 <h2>Who can see your information</h2>
 <p>Your phone number and name may be shown to the other person in a trade. The Host can view a trade chat only when that trade has been reported.</p>
+<h2>Shop listings</h2>
+<p>Items posted in the Shop show the Host's contact phone number to logged-in users, so buyers can call, message or WhatsApp the Host. Payment for Shop items is agreed with the Host outside the app.</p>
 <h2>Your choices</h2>
 <p>You can stop using ${SITE} at any time. To ask about your account data, contact us using the details below.</p>
 ${contactLine}`;
@@ -317,6 +320,8 @@ const termsBody = `
 <p>Keep your PIN private. You are responsible for activity on your account. Give accurate information when you sign up.</p>
 <h2>Trading</h2>
 <p>${SITE} connects buyers and sellers. Trades are agreed between the two users. Only send or confirm payment when you are sure of the other person. Report a trade if something is wrong.</p>
+<h2>Shop</h2>
+<p>The Shop lists items sold by the Host. Deals and payments for Shop items are agreed directly between you and the Host outside the app, and ${SITE} is not responsible for them. Meet in a public place, check the item first, and do not pay before you see it.</p>
 <h2>No guarantee of value</h2>
 <p>MES coins have no guaranteed value. Prices are set by users. ${SITE} does not promise any profit or return.</p>
 <h2>Acceptable use</h2>
@@ -331,17 +336,21 @@ app.get('/about', (req, res) => res.send(layout('About', aboutBody)));
 app.get('/privacy', (req, res) => res.send(layout('Privacy Policy', privacyBody)));
 app.get('/terms', (req, res) => res.send(layout('Terms of Use', termsBody)));
 
-// Main page: adds ads, PWA install, and the wallet (deposit/withdraw) screens
+// Main page: adds ads, PWA install, the wallet (deposit/withdraw) screens and the Shop
+// (shop UI must come after wallet UI)
 app.get('/', (req, res) => res.send(
   require('./page')
     .replace('</head>', ADS + PWA + '</head>')
-    .replace('</body>', () => require('./wallet').ui + '</body>')
+    .replace('</body>', () => require('./wallet').ui + require('./shop').ui + '</body>')
 ));
 
 require('./routes')({ route, q, tx, lockUsers, addMsg, hashPin, authUser, newSession, sessionUser, pinUser, safe, round, n, mask, isHost, isParty, canSee, roleOf, loadTrade, tradeSummary, OPEN, HOST_PHONE, BONUS_MES });
 
 // Wallet: KSh deposits and withdrawals
 require('./wallet')({ route, q, tx, lockUsers, sessionUser, pinUser, safe, round, n, isHost, HOST_PHONE });
+
+// Shop: host-only listings with call / WhatsApp / SMS contact
+require('./shop')({ route, q, tx, lockUsers, sessionUser, pinUser, safe, round, n, isHost, HOST_PHONE });
 
 const PORT = process.env.PORT || 10000;
 (async () => {
@@ -354,3 +363,4 @@ const PORT = process.env.PORT || 10000;
     app.listen(PORT, () => console.log('Running on ' + PORT + (useRedis() ? ' (Redis on)' : ' (Redis off)')));
   } catch (e) { console.error('Startup failed', e); process.exit(1); }
 })();
+  
