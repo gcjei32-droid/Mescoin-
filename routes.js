@@ -128,14 +128,16 @@ route('/api/market/post', async (req, res) => {
     if (type === 'sell') {
       if (n(cur.coins) < mes) return { success: false, msg: "Not enough MES" };
       cur = (await c.query('UPDATE users SET coins=coins-$1 WHERE phone=$2 RETURNING *', [mes, u.phone])).rows[0];
+    } else {
+      if (n(cur.ksh) < ksh) return { success: false, msg: "Not enough KSh. You need KSh " + ksh + " but have KSh " + round(n(cur.ksh)) + ". Deposit first." };
     }
     await c.query('INSERT INTO orders(id,owner_phone,type,mes,price,ksh,status,created) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
       [crypto.randomBytes(8).toString('hex'), u.phone, type, mes, price, ksh, 'open', Date.now()]);
     return {
       success: true,
       msg: type === 'sell'
-        ? "Order posted. Your " + mes + " MES is locked until someone accepts or you cancel. The price is set by the market when the trade starts."
-        : "Buy order posted. When a seller accepts, a chat will open and you pay them by M-Pesa. The price is set by the market when the trade starts.",
+        ? "Order posted. Your " + mes + " MES is locked until someone buys it or you cancel."
+        : "Buy order posted. When a seller accepts, the trade completes instantly and the KSh is taken from your KSh balance. Keep enough KSh.",
       user: safe(cur)
     };
   });
@@ -158,8 +160,7 @@ route('/api/market/list', async (req, res) => {
       active: seen > now - ACTIVE_MS, ago: seen > 0 ? Math.floor((now - seen) / 60000) : null };
   }) });
 });
-
-route('/api/market/accept', async (req, res) => {
+  route('/api/market/accept', async (req, res) => {
   const taker = await pinUser(req, res);
   if (!taker) return;
   const price = await marketPrice();
@@ -170,23 +171,32 @@ route('/api/market/accept', async (req, res) => {
     if (!o || o.status !== 'open') return { success: false, refresh: true, msg: "Order no longer available" };
     if (o.owner_phone === taker.phone) return { success: false, msg: "You can't accept your own order" };
     if (seen > 0 && Math.abs(price - seen) / seen > 0.02) return { success: false, refresh: true, msg: "Price changed to KSh " + price + " per MES. Please check and try again." };
-    const ksh = round(n(o.mes) * price);
+    const mes = n(o.mes);
+    const ksh = round(mes * price);
     if (!(ksh > 0)) return { success: false, msg: "Order too small" };
     const m = await lockUsers(c, [o.owner_phone, taker.phone]);
-    let seller, buyer, takerRow = m[taker.phone];
-    if (o.type === 'sell') {
-      seller = o.owner_phone; buyer = taker.phone;           // MES already locked in the order
-    } else {
-      seller = taker.phone; buyer = o.owner_phone;
-      if (n(takerRow.coins) < n(o.mes)) return { success: false, msg: "Not enough MES" };
-      takerRow = (await c.query('UPDATE users SET coins=coins-$1 WHERE phone=$2 RETURNING *', [o.mes, taker.phone])).rows[0];
+    const seller = o.type === 'sell' ? o.owner_phone : taker.phone;
+    const buyer = o.type === 'sell' ? taker.phone : o.owner_phone;
+    const B = m[buyer], S = m[seller];
+    if (!B || !S) return { success: false, msg: "User not found" };
+    if (n(B.ksh) < ksh) {
+      return { success: false, msg: buyer === taker.phone
+        ? "Not enough KSh. You need KSh " + ksh + ". Deposit first."
+        : "The buyer doesn't have enough KSh (" + ksh + " needed). Order can't be completed now." };
     }
-    await c.query("UPDATE orders SET status='in_trade', price=$1, ksh=$2 WHERE id=$3", [price, ksh, o.id]);
+    if (o.type === 'buy') {
+      if (n(S.coins) < mes) return { success: false, msg: "Not enough MES" };
+      await c.query('UPDATE users SET coins=coins-$1 WHERE phone=$2', [mes, seller]);
+    }
+    await c.query('UPDATE users SET ksh=ksh-$1, coins=coins+$2 WHERE phone=$3', [ksh, mes, buyer]);
+    await c.query('UPDATE users SET ksh=ksh+$1 WHERE phone=$2', [ksh, seller]);
+    await c.query("UPDATE orders SET status='done', price=$1, ksh=$2 WHERE id=$3", [price, ksh, o.id]);
     const id = crypto.randomBytes(8).toString('hex');
-    await c.query(`INSERT INTO trades(id,order_id,seller,buyer,mes,price,ksh,status,created) VALUES($1,$2,$3,$4,$5,$6,$7,'active',$8)`,
-      [id, o.id, seller, buyer, o.mes, price, ksh, Date.now()]);
-    await addMsg(c, id, 'system', "Trade started at the market price of KSh " + price + " per MES. " + n(o.mes) + " MES is locked in escrow. Buyer: pay KSh " + ksh + " to the seller by M-Pesa, then tap I HAVE PAID. Seller: release only after you receive the money.");
-    return { success: true, msg: "Trade started", tradeId: id, user: safe(takerRow) };
+    await c.query("INSERT INTO trades(id,order_id,seller,buyer,mes,price,ksh,status,created) VALUES($1,$2,$3,$4,$5,$6,$7,'completed',$8)",
+      [id, o.id, seller, buyer, mes, price, ksh, Date.now()]);
+    await addMsg(c, id, 'system', "✅ Instant trade: " + mes + " MES for KSh " + ksh + " at KSh " + price + " per MES.");
+    const me = (await c.query('SELECT * FROM users WHERE phone=$1', [taker.phone])).rows[0];
+    return { success: true, msg: "Trade complete", user: safe(me) };
   });
   res.json(out);
 });
@@ -213,7 +223,9 @@ route('/api/market/cancel', async (req, res) => {
     return { success: true, msg: "Order cancelled." + (o.type === 'sell' ? " MES returned." : ""), user: safe(cur) };
   });
   res.json(out);
-});// ---------- trades ----------
+});
+
+// ---------- trades ----------
 route('/api/trade/mine', async (req, res) => {
   const u = await sessionUser(req, res);
   if (!u) return;
@@ -269,6 +281,7 @@ route('/api/trade/chat', async (req, res) => {
   res.json({ success: true });
 });
 
+// Old escrow routes: kept only so trades started before the update can still be finished.
 route('/api/trade/paid', async (req, res) => {
   const u = await sessionUser(req, res);
   if (!u) return;
@@ -432,4 +445,4 @@ route('/api/host/removecoins', async (req, res) => {
 });
 
 };
-                       
+    
