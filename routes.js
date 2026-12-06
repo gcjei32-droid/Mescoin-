@@ -153,14 +153,17 @@ route('/api/market/list', async (req, res) => {
   const now = Date.now();
   q('UPDATE users SET last_seen=$1 WHERE phone=$2 AND last_seen<$3', [now, u.phone, now - 10000]).catch(() => {});
   const r = await q(`SELECT o.*, w.name AS owner_name, w.last_seen AS owner_seen FROM orders o JOIN users w ON w.phone=o.owner_phone
-    WHERE o.status='open' AND o.type=$1 AND o.owner_phone<>$2 ORDER BY (w.last_seen > $3) DESC, o.created DESC LIMIT 100`, [type, u.phone, now - ACTIVE_MS]);
+    WHERE o.status='open' AND o.type=$1 AND o.owner_phone<>$2
+    AND (o.type<>'buy' OR w.ksh >= o.mes * $4::numeric)
+    ORDER BY (w.last_seen > $3) DESC, o.created DESC LIMIT 100`, [type, u.phone, now - ACTIVE_MS, price]);
   res.json({ price, orders: r.rows.map(o => {
     const seen = n(o.owner_seen);
     return { id: o.id, ownerName: o.owner_name, ownerPhone: mask(o.owner_phone), type: o.type, mes: n(o.mes), price, ksh: round(n(o.mes) * price),
       active: seen > now - ACTIVE_MS, ago: seen > 0 ? Math.floor((now - seen) / 60000) : null };
   }) });
 });
-  route('/api/market/accept', async (req, res) => {
+
+route('/api/market/accept', async (req, res) => {
   const taker = await pinUser(req, res);
   if (!taker) return;
   const price = await marketPrice();
@@ -180,9 +183,11 @@ route('/api/market/list', async (req, res) => {
     const B = m[buyer], S = m[seller];
     if (!B || !S) return { success: false, msg: "User not found" };
     if (n(B.ksh) < ksh) {
-      return { success: false, msg: buyer === taker.phone
-        ? "Not enough KSh. You need KSh " + ksh + ". Deposit first."
-        : "The buyer doesn't have enough KSh (" + ksh + " needed). Order can't be completed now." };
+      if (o.type === 'buy') {
+        await c.query("UPDATE orders SET status='cancelled' WHERE id=$1", [o.id]);
+        return { success: false, refresh: true, msg: "The buyer doesn't have enough KSh. This order was removed." };
+      }
+      return { success: false, msg: "Not enough KSh. You need KSh " + ksh + ". Deposit first." };
     }
     if (o.type === 'buy') {
       if (n(S.coins) < mes) return { success: false, msg: "Not enough MES" };
@@ -200,8 +205,7 @@ route('/api/market/list', async (req, res) => {
   });
   res.json(out);
 });
-
-route('/api/market/mine', async (req, res) => {
+  route('/api/market/mine', async (req, res) => {
   const u = await sessionUser(req, res);
   if (!u) return;
   const price = await marketPrice();
@@ -445,4 +449,4 @@ route('/api/host/removecoins', async (req, res) => {
 });
 
 };
-    
+                                  
