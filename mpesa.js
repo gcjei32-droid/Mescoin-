@@ -24,12 +24,13 @@ function init(ctx) {
 
   const w = (p, fn) => route(p, async (req, res) => { await ready; return fn(req, res); });
 
-  // =====================================================================
-  // TODO: CHANGE THIS to match YOUR wallet table (I have not seen wallet.js).
-  // It must add `amount` to the balance of the user with this phone.
-  // =====================================================================
+  // Adds the deposit to the user's coins. The KSh amount is converted to MES
+  // using the latest price in price_history (KSh per 1 MES).
   async function creditWallet(c, phone, amount) {
-    await c.query('UPDATE users SET balance = balance + $1 WHERE phone = $2', [amount, phone]);
+    const p = await c.query('SELECT price FROM price_history ORDER BY id DESC LIMIT 1');
+    const price = n(p.rows[0] && p.rows[0].price) || 1;
+    const mes = round(amount / price);
+    await c.query('UPDATE users SET coins = coins + $1 WHERE phone = $2', [mes, phone]);
   }
 
   // 0712345678 / +254712345678 / 712345678  ->  254712345678
