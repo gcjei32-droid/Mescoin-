@@ -88,7 +88,7 @@ function init(ctx) {
       res.json({ success: true, id: d.CheckoutRequestID, msg: 'Check your phone and enter your M-Pesa PIN' });
     } catch (e) {
       console.error('stk', e.message);
-      res.json({ success: false, msg: 'Could not reach M-Pesa. Try again.' });
+      res.json({ success: false, msg: 'M-Pesa error: ' + e.message });
     }
   });
 
@@ -187,4 +187,4 @@ window.depositConfirm=depositConfirm;
 
 module.exports = init;
 module.exports.ui = ui;
-    
+                                       
