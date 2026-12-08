@@ -38,12 +38,30 @@ function init(ctx) {
     return /^254[71][0-9]{8}$/.test(p) ? p : null;
   }
 
+  // Reads a Safaricom reply safely: logs it, and never crashes on an empty body.
+  async function readReply(r, label) {
+    const text = await r.text();
+    console.log(label, 'status', r.status, 'body', text.slice(0, 300));
+    if (!text) {
+      throw new Error(label + ': empty reply from Safaricom (status ' + r.status + ')');
+    }
+    try {
+      return JSON.parse(text);
+    } catch (e) {
+      throw new Error(label + ': bad reply from Safaricom (status ' + r.status + ')');
+    }
+  }
+
   async function token() {
-    const auth = Buffer.from(E.MPESA_KEY + ':' + E.MPESA_SECRET).toString('base64');
+    const auth = Buffer.from(String(E.MPESA_KEY || '').trim() + ':' + String(E.MPESA_SECRET || '').trim()).toString('base64');
     const r = await fetch(BASE + '/oauth/v1/generate?grant_type=client_credentials', {
       headers: { Authorization: 'Basic ' + auth }
     });
-    return (await r.json()).access_token;
+    const d = await readReply(r, 'MPESA TOKEN');
+    if (!d.access_token) {
+      throw new Error('Token failed. Check MPESA_KEY, MPESA_SECRET and MPESA_ENV');
+    }
+    return d.access_token;
   }
 
   // ---------- user taps Deposit -> their phone gets the PIN prompt ----------
@@ -56,27 +74,40 @@ function init(ctx) {
     const phone = normPhone(req.body.phone || u.phone);
     if (!phone) return res.json({ success: false, msg: 'Enter a valid M-Pesa number' });
 
+    // Tell us clearly if a setting is missing on Render
+    const need = ['MPESA_KEY', 'MPESA_SECRET', 'MPESA_SHORTCODE', 'MPESA_PASSKEY', 'MPESA_CALLBACK_BASE', 'MPESA_CB_SECRET'];
+    const missing = need.filter(k => !String(E[k] || '').trim());
+    if (missing.length) {
+      console.error('MPESA missing env vars:', missing.join(', '));
+      return res.json({ success: false, msg: 'M-Pesa is not set up yet. Missing: ' + missing.join(', ') });
+    }
+
+    const shortcode = String(E.MPESA_SHORTCODE).trim();
+    const passkey = String(E.MPESA_PASSKEY).trim();
+    const callbackBase = String(E.MPESA_CALLBACK_BASE).trim().replace(/\/+$/, '');
+
     const ts = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
-    const password = Buffer.from(E.MPESA_SHORTCODE + E.MPESA_PASSKEY + ts).toString('base64');
+    const password = Buffer.from(shortcode + passkey + ts).toString('base64');
     try {
+      const accessToken = await token();
       const r = await fetch(BASE + '/mpesa/stkpush/v1/processrequest', {
         method: 'POST',
-        headers: { Authorization: 'Bearer ' + await token(), 'Content-Type': 'application/json' },
+        headers: { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          BusinessShortCode: E.MPESA_SHORTCODE,
+          BusinessShortCode: shortcode,
           Password: password,
           Timestamp: ts,
           TransactionType: 'CustomerPayBillOnline', // use CustomerBuyGoodsOnline for a Till number
           Amount: amount,
           PartyA: phone,
-          PartyB: E.MPESA_SHORTCODE,
+          PartyB: shortcode,
           PhoneNumber: phone,
-          CallBackURL: E.MPESA_CALLBACK_BASE + '/api/mpesa/cb/' + E.MPESA_CB_SECRET,
+          CallBackURL: callbackBase + '/api/mpesa/cb/' + String(E.MPESA_CB_SECRET).trim(),
           AccountReference: 'Deposit',
           TransactionDesc: 'Wallet deposit'
         })
       });
-      const d = await r.json();
+      const d = await readReply(r, 'MPESA STK');
       if (d.ResponseCode !== '0') {
         return res.json({ success: false, msg: d.errorMessage || d.ResponseDescription || 'M-Pesa request failed' });
       }
@@ -96,7 +127,7 @@ function init(ctx) {
   app.post('/api/mpesa/cb/:secret', async (req, res) => {
     res.json({ ResultCode: 0, ResultDesc: 'Accepted' });
     try {
-      if (req.params.secret !== E.MPESA_CB_SECRET) return;
+      if (req.params.secret !== String(E.MPESA_CB_SECRET || '').trim()) return;
       const cb = req.body && req.body.Body && req.body.Body.stkCallback;
       if (!cb) return;
       await ready;
@@ -187,4 +218,4 @@ window.depositConfirm=depositConfirm;
 
 module.exports = init;
 module.exports.ui = ui;
-                                       
+    
