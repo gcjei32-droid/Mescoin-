@@ -1,4 +1,4 @@
-// wallet.js - KSh wallet: Deposit (paste M-Pesa message) and Withdraw (host approves)
+// wallet.js - KSh wallet: Deposit (automatic M-Pesa, or paste M-Pesa message) and Withdraw (host approves)
 // KSh balance is separate from MES coins. No changes needed in page.js or routes.js.
 
 const crypto = require('crypto');
@@ -95,8 +95,7 @@ function init(ctx) {
     if (!r.ok) return res.json({ success: false, msg: 'Not enough balance. You can withdraw up to KSh ' + round(Math.max(0, r.free)) + '.' });
     res.json({ success: true, msg: 'Withdrawal requested. Waiting for host approval.', ksh: round(n(r.me.ksh)) });
   });
-
-  // ---------- instant buy: buyer pays with KSh balance and gets MES at once ----------
+                               // ---------- instant buy: buyer pays with KSh balance and gets MES at once ----------
   w('/api/market/buynow', async (req, res) => {
     const buyer = await pinUser(req, res); if (!buyer) return;
     const pr = await q('SELECT price FROM price_history ORDER BY id DESC LIMIT 1');
@@ -228,6 +227,19 @@ async function openWallet(kind){
   wv.appendChild(backBtn());
   if(kind==='deposit'){
     wv.appendChild(el('h3','Deposit KSh'));
+
+    // Option 1: automatic M-Pesa (STK push)
+    wv.appendChild(el('b','Option 1: Pay with M-Pesa (automatic)'));
+    wv.appendChild(el('p','Enter an amount. You get a PIN prompt on your phone and your KSh is added at once.'));
+    var am=field('number','Amount of KSh to deposit');
+    wv.appendChild(am);
+    wv.appendChild(btn('💳 PAY WITH M-PESA','green',function(){
+      if(window.depositConfirm)window.depositConfirm(am.value);
+      else note('M-Pesa is not ready. Reload the page.');
+    }));
+
+    // Option 2: manual (paste the M-Pesa message, host confirms)
+    wv.appendChild(el('b','Option 2: Send money manually'));
     wv.appendChild(el('p','1. Send money by M-Pesa to this number:'));
     var num=el('div',d.depositPhone||'(host has not set a number)','box');
     num.style.fontSize='22px';num.style.color='#FFD700';num.style.textAlign='center';
@@ -346,4 +358,4 @@ window.openWallet=openWallet;window.openHostPay=openHostPay;
 
 module.exports = init;
 module.exports.ui = ui;
-  
+                                                                                                                           
