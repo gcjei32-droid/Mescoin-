@@ -158,7 +158,20 @@ function init(ctx) {
     );
     res.json(r.rowCount ? { success: true, msg: 'Updated' } : { success: false, msg: 'Item not found' });
   });
-  }
+
+  // ---------- host only: delete item and its photos (the app's Delete button calls this) ----------
+  w('/api/shop/delete', async (req, res) => {
+    const h = await hostSession(req, res); if (!h) return;
+    const id = parseInt(req.body.id, 10) || 0;
+    let removed = 0;
+    await tx(async c => {
+      const r = await c.query('DELETE FROM shop_items WHERE id=$1 AND host_phone=$2', [id, h.phone]);
+      removed = r.rowCount;
+      if (removed) await c.query('DELETE FROM shop_images WHERE item_id=$1', [id]);
+    });
+    res.json(removed ? { success: true, msg: 'Item deleted' } : { success: false, msg: 'Item not found' });
+  });
+}
 
 // ---------- front-end (added to the page by server.js) ----------
 // Note: no backticks, no dollar-brace and no backslashes inside this string.
@@ -174,8 +187,39 @@ home.insertBefore(sb,anchor);
 
 var _go=go;go=function(v){_go(v);sv.style.display=(v==='shop')?'block':'none';};
 
-var STATUS={available:'🟢 Available',reserved:'🟡 Reserved',sold:'🔴 Sold'};
+var STATUS={available:'Available',reserved:'Reserved',sold:'Sold'};
 var MAXPHOTOS=3;
+var BRAND='#e8421f';
+
+// ---------- styles for the marketplace look ----------
+var st=document.createElement('style');
+st.textContent=[
+'#shopView .sh-bar{position:sticky;top:0;z-index:5;background:#111;padding:8px 0 0}',
+'#shopView .sh-top{display:flex;gap:8px;align-items:center;margin-bottom:8px}',
+'#shopView .sh-top input{flex:1;margin:0}',
+'#shopView .sh-tabs{display:flex;overflow-x:auto;border-bottom:1px solid #333}',
+'#shopView .sh-tab{flex:none;background:none;border:0;color:#aaa;font-size:15px;padding:10px 14px;position:relative;cursor:pointer}',
+'#shopView .sh-tab.on{color:#fff;font-weight:700}',
+'#shopView .sh-tab.on:after{content:"";position:absolute;left:14px;right:14px;bottom:0;height:3px;border-radius:2px;background:' + BRAND + '}',
+'#shopView .sh-feed{display:flex;gap:8px;align-items:flex-start;padding:8px 0}',
+'#shopView .sh-col{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}',
+'#shopView .sh-card{background:#222;border-radius:8px;overflow:hidden;cursor:pointer;position:relative}',
+'#shopView .sh-card.sold{opacity:.6}',
+'#shopView .sh-img{display:block;width:100%;max-height:320px;object-fit:cover;background:#333}',
+'#shopView .sh-none{height:140px;display:grid;place-items:center;font-size:40px;background:#333}',
+'#shopView .sh-more{position:absolute;top:8px;right:8px;background:rgba(0,0,0,.6);color:#fff;font-size:12px;padding:2px 8px;border-radius:10px}',
+'#shopView .sh-stamp{position:absolute;top:8px;left:8px;background:#d32f2f;color:#fff;font-size:12px;font-weight:700;padding:2px 8px;border-radius:3px}',
+'#shopView .sh-info{padding:9px 9px 11px}',
+'#shopView .sh-title{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:14px;line-height:1.3;word-break:break-word}',
+'#shopView .sh-price{font-size:18px;font-weight:800;margin-top:6px}',
+'#shopView .sh-tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 6px;border-radius:3px;margin-top:6px;color:#fff}',
+'#shopView .sh-tag.available{background:#2e9b4f}',
+'#shopView .sh-tag.reserved{background:#d98a00}',
+'#shopView .sh-tag.sold{background:#d32f2f}',
+'#shopView .sh-detail{background:#222;border-radius:10px;padding:12px;margin-top:8px}',
+'#shopView .sh-big{font-size:22px;font-weight:800;margin:6px 0}'
+].join('');
+document.head.appendChild(st);
 
 function field(type,ph){var i=document.createElement('input');i.type=type;i.placeholder=ph;return i;}
 function link(txt,href,bg,newTab){
@@ -184,6 +228,11 @@ function link(txt,href,bg,newTab){
   if(newTab){a.target='_blank';a.rel='noopener';}
   a.style.cssText='display:inline-block;margin:8px 8px 0 0;padding:10px 14px;border-radius:8px;color:#fff;text-decoration:none;font-weight:bold;background:'+bg;
   return a;
+}
+function priceText(x){
+  if(x.price===null)return 'Negotiable';
+  var v=Number(x.price).toLocaleString();
+  return x.currency==='MES'?v+' MES':'KSh '+v;
 }
 
 // shrink a photo to a small JPEG before sending it
@@ -282,26 +331,55 @@ async function hostAct(path,body){
   if(r.success)openShop();
 }
 
-function card(x,host){
-  var c=el('div','','box');
+// ---------- small product card for the two-column feed ----------
+function feedCard(x,onOpen){
+  var c=document.createElement('div');
+  c.className='sh-card'+(x.status==='sold'?' sold':'');
+  if(x.images&&x.images.length){
+    var im=document.createElement('img');
+    im.className='sh-img';im.src=x.images[0];im.loading='lazy';im.alt=x.title;
+    c.appendChild(im);
+    if(x.images.length>1){
+      var m=el('span','+'+(x.images.length-1));m.className='sh-more';c.appendChild(m);
+    }
+  }else{
+    var nn=el('div','🛍️');nn.className='sh-none';c.appendChild(nn);
+  }
+  if(x.status==='sold'){var sp=el('span','SOLD');sp.className='sh-stamp';c.appendChild(sp);}
+  var info=el('div','');info.className='sh-info';
+  var ti=el('div',x.title);ti.className='sh-title';
+  var pr=el('div',priceText(x));pr.className='sh-price';
+  var tg=el('span',STATUS[x.status]||x.status);tg.className='sh-tag '+x.status;
+  info.appendChild(ti);info.appendChild(pr);info.appendChild(tg);
+  c.appendChild(info);
+  c.onclick=function(){onOpen(x);};
+  return c;
+}
+
+// ---------- full item page ----------
+function detail(x,host){
+  var c=el('div','');c.className='sh-detail';
   if(x.images&&x.images.length){
     var gal=el('div','');
     gal.style.cssText='display:flex;gap:8px;overflow-x:auto;scroll-snap-type:x mandatory;margin-bottom:8px';
     x.images.forEach(function(u){
       var im=document.createElement('img');
       im.src=u;im.loading='lazy';
-      im.style.cssText='flex:0 0 auto;width:'+(x.images.length===1?'100%':'85%')+';height:220px;object-fit:cover;border-radius:10px;scroll-snap-align:start';
+      im.style.cssText='flex:0 0 auto;width:'+(x.images.length===1?'100%':'85%')+';max-height:380px;object-fit:cover;border-radius:10px;scroll-snap-align:start';
       im.onclick=function(){window.open(u,'_blank');};
       gal.appendChild(im);
     });
     c.appendChild(gal);
   }
+  var pr=el('div',priceText(x));pr.className='sh-big';
+  c.appendChild(pr);
   c.appendChild(el('b',x.title));
-  var price=x.price===null?'Negotiable':(x.currency==='MES'?x.price+' MES':'KSh '+x.price);
-  c.appendChild(el('div',price+' - '+(STATUS[x.status]||x.status)));
+  var tg=el('div','');
+  var tgi=el('span',STATUS[x.status]||x.status);tgi.className='sh-tag '+x.status;
+  tg.appendChild(tgi);c.appendChild(tg);
   if(x.description){
     var dd=el('div',x.description);
-    dd.style.cssText='white-space:pre-wrap;margin:6px 0;word-break:break-word';
+    dd.style.cssText='white-space:pre-wrap;margin:10px 0;word-break:break-word';
     c.appendChild(dd);
   }
   if(x.status!=='sold'){
@@ -321,7 +399,7 @@ function card(x,host){
     }));
   }
   var s=el('div','Payment is agreed with the host outside the app. Meet in a public place, check the item first, and do not pay before you see it.');
-  s.style.cssText='font-size:11px;opacity:0.7;margin-top:8px';
+  s.style.cssText='font-size:11px;opacity:0.7;margin-top:10px';
   c.appendChild(s);
   return c;
 }
@@ -330,21 +408,74 @@ async function openShop(){
   go('shop');sv.innerHTML='';
   var d=await post('/api/shop/list',{});
   if(!d.success){note(d.msg);return;}
-  sv.appendChild(btn('← Back','grey',function(){go('home');}));
-  sv.appendChild(el('h3','Shop'));
-  if(d.isHost)sv.appendChild(postForm());
-  var s=field('text','Search items');
-  sv.appendChild(s);
-  var box=el('div','');
-  sv.appendChild(box);
-  function draw(){
-    box.innerHTML='';
-    var term=s.value.toLowerCase();
-    var list=d.items.filter(function(x){return x.title.toLowerCase().indexOf(term)>=0;});
-    if(!list.length)box.appendChild(el('p','No items yet.'));
-    list.forEach(function(x){box.appendChild(card(x,d.isHost));});
+
+  var lv=el('div',''),dv=el('div','');
+  dv.style.display='none';
+  sv.appendChild(lv);sv.appendChild(dv);
+
+  var tab='all',term='';
+
+  // sticky header: back + search + status tabs
+  var bar=el('div','');bar.className='sh-bar';
+  var top=el('div','');top.className='sh-top';
+  top.appendChild(btn('←','grey',function(){go('home');}));
+  var s=field('search','Search items');
+  top.appendChild(s);
+  bar.appendChild(top);
+  var tabs=el('div','');tabs.className='sh-tabs';
+  var TABS=[['all','All'],['available','Available'],['reserved','Reserved'],['sold','Sold']];
+  function drawTabs(){
+    tabs.innerHTML='';
+    TABS.forEach(function(t){
+      var b=document.createElement('button');
+      b.className='sh-tab'+(t[0]===tab?' on':'');
+      b.textContent=t[1];
+      b.onclick=function(){tab=t[0];drawTabs();draw();};
+      tabs.appendChild(b);
+    });
   }
-  s.oninput=draw;
+  bar.appendChild(tabs);
+  lv.appendChild(bar);
+
+  if(d.isHost){
+    var pf=postForm();pf.style.display='none';
+    var pt=btn('+ Post item','green',function(){
+      pf.style.display=pf.style.display==='none'?'block':'none';
+    });
+    lv.appendChild(pt);lv.appendChild(pf);
+  }
+
+  var feed=el('div','');feed.className='sh-feed';
+  var c0=el('div','');c0.className='sh-col';
+  var c1=el('div','');c1.className='sh-col';
+  feed.appendChild(c0);feed.appendChild(c1);
+  lv.appendChild(feed);
+
+  function open(x){
+    dv.innerHTML='';
+    dv.appendChild(btn('← Back to shop','grey',function(){
+      dv.style.display='none';lv.style.display='block';
+    }));
+    dv.appendChild(detail(x,d.isHost));
+    lv.style.display='none';dv.style.display='block';
+    window.scrollTo(0,0);
+  }
+
+  function draw(){
+    c0.innerHTML='';c1.innerHTML='';
+    var list=d.items.filter(function(x){
+      return (tab==='all'||x.status===tab)&&x.title.toLowerCase().indexOf(term)>=0;
+    });
+    if(!list.length){
+      c0.appendChild(el('p','No items found.'));
+      return;
+    }
+    list.forEach(function(x,i){
+      (i%2===0?c0:c1).appendChild(feedCard(x,open));
+    });
+  }
+  s.oninput=function(){term=s.value.trim().toLowerCase();draw();};
+  drawTabs();
   draw();
 }
 window.openShop=openShop;
