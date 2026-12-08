@@ -99,8 +99,9 @@ async function addMsg(c, tid, from, text) {
     }
   }
   await c.query('INSERT INTO messages(trade_id,sender,name,body,created) VALUES($1,$2,$3,$4,$5)', [tid, from, name, text, Date.now()]);
-  }
-  // ---------- PIN hashing ----------
+}
+
+// ---------- PIN hashing ----------
 function hashPin(pin) {
   const salt = crypto.randomBytes(16).toString('hex');
   return salt + ':' + crypto.scryptSync(pin, salt, 32).toString('hex');
@@ -280,7 +281,6 @@ ${ADS}
 </body>
 </html>`;
 }
-
 const aboutBody = `
 <p>${SITE} is a simple peer-to-peer platform where people can buy and sell MES coins with each other, with prices set in Kenyan shillings (KSh).</p>
 <h2>How it works</h2>
@@ -335,12 +335,12 @@ app.get('/about', (req, res) => res.send(layout('About', aboutBody)));
 app.get('/privacy', (req, res) => res.send(layout('Privacy Policy', privacyBody)));
 app.get('/terms', (req, res) => res.send(layout('Terms of Use', termsBody)));
 
-// Main page: adds ads, PWA install, the wallet (deposit/withdraw) screens and the Shop
+// Main page: adds ads, PWA install, the wallet (deposit/withdraw) screens, the Shop and M-Pesa
 // (shop UI must come after wallet UI)
 app.get('/', (req, res) => res.send(
   require('./page')
     .replace('</head>', ADS + PWA + '</head>')
-    .replace('</body>', () => require('./wallet').ui + require('./shop').ui + '</body>')
+    .replace('</body>', () => require('./wallet').ui + require('./shop').ui + require('./mpesa').ui + '</body>')
 ));
 
 require('./routes')({ route, q, tx, lockUsers, addMsg, hashPin, authUser, newSession, sessionUser, pinUser, safe, round, n, mask, isHost, isParty, canSee, roleOf, loadTrade, tradeSummary, OPEN, HOST_PHONE, BONUS_MES });
@@ -350,6 +350,9 @@ require('./wallet')({ route, q, tx, lockUsers, sessionUser, pinUser, safe, round
 
 // Shop: host-only listings with call / WhatsApp / SMS contact
 require('./shop')({ app, route, q, tx, lockUsers, sessionUser, pinUser, safe, round, n, isHost, HOST_PHONE });
+
+// M-Pesa: automatic deposits
+require('./mpesa')({ app, route, q, tx, sessionUser, round, n });
 
 const PORT = process.env.PORT || 10000;
 (async () => {
@@ -362,4 +365,4 @@ const PORT = process.env.PORT || 10000;
     app.listen(PORT, () => console.log('Running on ' + PORT + (useRedis() ? ' (Redis on)' : ' (Redis off)')));
   } catch (e) { console.error('Startup failed', e); process.exit(1); }
 })();
-  
+    
