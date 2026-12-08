@@ -24,13 +24,10 @@ function init(ctx) {
 
   const w = (p, fn) => route(p, async (req, res) => { await ready; return fn(req, res); });
 
-  // Adds the deposit to the user's coins. The KSh amount is converted to MES
-  // using the latest price in price_history (KSh per 1 MES).
+  // Adds the deposit to the user's KSh balance (the users.ksh column made by wallet.js).
+  // 1 KSh paid = 1 KSh added. Users then buy MES with this KSh balance.
   async function creditWallet(c, phone, amount) {
-    const p = await c.query('SELECT price FROM price_history ORDER BY id DESC LIMIT 1');
-    const price = n(p.rows[0] && p.rows[0].price) || 1;
-    const mes = round(amount / price);
-    await c.query('UPDATE users SET coins = coins + $1 WHERE phone = $2', [mes, phone]);
+    await c.query('UPDATE users SET ksh = ksh + $1 WHERE phone = $2', [round(amount), phone]);
   }
 
   // 0712345678 / +254712345678 / 712345678  ->  254712345678
@@ -168,7 +165,8 @@ function depositConfirm(amount){
         clearInterval(t);
         msg.textContent='Deposit received!';
         note('Deposit received');
-        setTimeout(function(){document.body.removeChild(ov);},1500);
+        if(window.openWallet)window.openWallet('deposit');
+        setTimeout(function(){if(ov.parentNode)document.body.removeChild(ov);},1500);
       }else if(s.status==='failed'){
         clearInterval(t);
         msg.textContent='Payment cancelled or failed.';
@@ -189,3 +187,4 @@ window.depositConfirm=depositConfirm;
 
 module.exports = init;
 module.exports.ui = ui;
+    
