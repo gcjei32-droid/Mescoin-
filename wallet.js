@@ -1,11 +1,10 @@
-// wallet.js - KSh wallet: Deposit (automatic M-Pesa, or paste M-Pesa message) and Withdraw (host approves)
+// wallet.js - KSh wallet: Deposit (automatic M-Pesa only) and Withdraw (host approves)
 // KSh balance is separate from MES coins. No changes needed in page.js or routes.js.
 
 const crypto = require('crypto');
 
 function init(ctx) {
-  const { route, q, tx, lockUsers, sessionUser, pinUser, safe, round, n, isHost, HOST_PHONE } = ctx;
-  const DEPOSIT_PHONE = String(process.env.DEPOSIT_PHONE || HOST_PHONE || '').trim();
+  const { route, q, tx, lockUsers, sessionUser, pinUser, safe, round, n, isHost } = ctx;
 
   const ready = q(`
     ALTER TABLE users ADD COLUMN IF NOT EXISTS ksh NUMERIC(24,2) NOT NULL DEFAULT 0 CHECK (ksh >= 0);
@@ -48,33 +47,22 @@ function init(ctx) {
   // ---------- user: info + history ----------
   w('/api/wallet/info', async (req, res) => {
     const u = await sessionUser(req, res); if (!u) return;
-    const dep = await q('SELECT id,status,amount FROM deposits WHERE phone=$1 ORDER BY id DESC LIMIT 10', [u.phone]);
+    // deposit history now comes from the automatic M-Pesa deposits table
+    let depRows = [];
+    try {
+      const dep = await q('SELECT id,status,amount FROM mpesa_deposits WHERE phone=$1 ORDER BY id DESC LIMIT 10', [u.phone]);
+      depRows = dep.rows;
+    } catch (e) {
+      depRows = [];
+    }
     const wd = await q('SELECT id,ksh,status FROM withdrawals WHERE phone=$1 ORDER BY id DESC LIMIT 10', [u.phone]);
     res.json({
-      success: true, depositPhone: DEPOSIT_PHONE, phone: u.phone,
+      success: true, phone: u.phone,
       ksh: round(n(u.ksh)),
       pendingKsh: await pendingKshOf({ query: q }, u.phone),
-      deposits: dep.rows.map(x => ({ id: x.id, status: x.status, amount: x.amount === null ? null : n(x.amount) })),
+      deposits: depRows.map(x => ({ id: x.id, status: x.status, amount: x.amount === null ? null : n(x.amount) })),
       withdrawals: wd.rows.map(x => ({ id: x.id, status: x.status, ksh: n(x.ksh) }))
     });
-  });
-
-  // ---------- user: submit pasted M-Pesa message ----------
-  w('/api/deposit/submit', async (req, res) => {
-    const u = await sessionUser(req, res); if (!u) return;
-    const msg = String(req.body.message || '').trim();
-    if (msg.length < 20 || msg.length > 1000) return res.json({ success: false, msg: 'Paste the full M-Pesa message you received.' });
-    const m = msg.match(/\b(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{10}\b/);
-    if (!m) return res.json({ success: false, msg: 'This does not look like an M-Pesa message. Paste the whole message.' });
-    const cnt = await q("SELECT COUNT(*) AS c FROM deposits WHERE phone=$1 AND status='pending'", [u.phone]);
-    if (n(cnt.rows[0].c) >= 5) return res.json({ success: false, msg: 'You already have 5 deposits waiting. Please wait for the host.' });
-    try {
-      await q('INSERT INTO deposits(phone,message,code,created) VALUES($1,$2,$3,$4)', [u.phone, msg, m[0], Date.now()]);
-    } catch (e) {
-      if (e.code === '23505') return res.json({ success: false, msg: 'This M-Pesa message was already submitted.' });
-      throw e;
-    }
-    res.json({ success: true, msg: 'Sent to host. Your KSh will be added once the host confirms.' });
   });
 
   // ---------- user: request withdrawal ----------
@@ -95,7 +83,8 @@ function init(ctx) {
     if (!r.ok) return res.json({ success: false, msg: 'Not enough balance. You can withdraw up to KSh ' + round(Math.max(0, r.free)) + '.' });
     res.json({ success: true, msg: 'Withdrawal requested. Waiting for host approval.', ksh: round(n(r.me.ksh)) });
   });
-                               // ---------- instant buy: buyer pays with KSh balance and gets MES at once ----------
+
+  // ---------- instant buy: buyer pays with KSh balance and gets MES at once ----------
   w('/api/market/buynow', async (req, res) => {
     const buyer = await pinUser(req, res); if (!buyer) return;
     const pr = await q('SELECT price FROM price_history ORDER BY id DESC LIMIT 1');
@@ -126,41 +115,15 @@ function init(ctx) {
     res.json(out);
   });
 
-  // ---------- host: list pending ----------
+  // ---------- host: list pending withdrawals ----------
   w('/api/host/wallet', async (req, res) => {
     const h = await hostSession(req, res); if (!h) return;
-    const dep = await q(`SELECT d.id,d.phone,d.message,u.name FROM deposits d JOIN users u ON u.phone=d.phone
-      WHERE d.status='pending' ORDER BY d.id`);
     const wd = await q(`SELECT x.id,x.phone,x.ksh,x.payout_phone,u.name,u.ksh AS bal FROM withdrawals x JOIN users u ON u.phone=x.phone
       WHERE x.status='pending' ORDER BY x.id`);
     res.json({
       success: true,
-      deposits: dep.rows,
       withdrawals: wd.rows.map(x => ({ id: x.id, phone: x.phone, name: x.name, ksh: n(x.ksh), payout: x.payout_phone, bal: round(n(x.bal)) }))
     });
-  });
-
-  // ---------- host: confirm / reject deposit ----------
-  w('/api/host/deposit/confirm', async (req, res) => {
-    const h = await hostPin(req, res); if (!h) return;
-    const id = parseInt(req.body.id, 10);
-    const amount = round(n(req.body.amount));
-    if (!id || !(amount > 0) || amount > 1e9) return res.json({ success: false, msg: 'Enter a valid amount' });
-    const r = await tx(async c => {
-      const d = (await c.query('SELECT * FROM deposits WHERE id=$1 FOR UPDATE', [id])).rows[0];
-      if (!d || d.status !== 'pending') return { ok: false, msg: 'Already handled' };
-      await lockUsers(c, [d.phone]);
-      const upd = await c.query('UPDATE users SET ksh=ksh+$1 WHERE phone=$2 RETURNING name', [amount, d.phone]);
-      if (!upd.rows[0]) return { ok: false, msg: 'User not found' };
-      await c.query("UPDATE deposits SET status='confirmed',amount=$1,decided=$2 WHERE id=$3", [amount, Date.now(), id]);
-      return { ok: true, name: upd.rows[0].name };
-    });
-    res.json(r.ok ? { success: true, msg: 'Added KSh ' + amount + ' to ' + r.name } : { success: false, msg: r.msg });
-  });
-  w('/api/host/deposit/reject', async (req, res) => {
-    const h = await hostPin(req, res); if (!h) return;
-    const r = await q("UPDATE deposits SET status='rejected',decided=$1 WHERE id=$2 AND status='pending'", [Date.now(), parseInt(req.body.id, 10) || 0]);
-    res.json(r.rowCount ? { success: true, msg: 'Deposit rejected' } : { success: false, msg: 'Already handled' });
   });
 
   // ---------- host: approve / reject withdrawal ----------
@@ -186,6 +149,7 @@ function init(ctx) {
 }
 
 // ---------- front-end (added to the page by server.js) ----------
+// Note: no backticks, no dollar-brace and no backslashes inside this string.
 const ui = `<script>
 (function(){
 var wv=el('div','');wv.id='walletView';wv.style.display='none';
@@ -204,20 +168,15 @@ var home=$('homeView'),anchor=$('hostBtn');
 function addBtn(id,text,cls,fn){var b=btn(text,cls,fn);b.id=id;home.insertBefore(b,anchor);return b;}
 addBtn('depBtn','💰 DEPOSIT KSh','green',function(){openWallet('deposit');});
 addBtn('wdBtn','🏧 WITHDRAW KSh','yellow',function(){openWallet('withdraw');});
-var pb=addBtn('payBtn','💳 HOST: DEPOSITS & WITHDRAWALS','red',function(){openHostPay();});
+var pb=addBtn('payBtn','💳 HOST: WITHDRAWALS','red',function(){openHostPay();});
 pb.style.display='none';
 var _go=go;go=function(v){_go(v);wv.style.display=(v==='wallet')?'block':'none';};
 var _show=show;show=function(u){_show(u);pb.style.display=u.isHost?'block':'none';refreshKsh();};
 
-var LABEL={pending:'⏳ Waiting for host',confirmed:'✅ Added',approved:'✅ Approved',rejected:'❌ Rejected'};
+var LABEL={pending:'⏳ Waiting',done:'✅ Added',confirmed:'✅ Added',approved:'✅ Approved',rejected:'❌ Rejected',failed:'❌ Failed'};
 function field(type,ph){var i=document.createElement('input');i.type=type;i.placeholder=ph;return i;}
 function pinField(ph){var i=field('password',ph);i.setAttribute('inputmode','numeric');i.maxLength=4;return i;}
 function backBtn(){return btn('← Back','grey',function(){go('home');});}
-function fallbackCopy(t){var i=document.createElement('input');i.value=t;document.body.appendChild(i);i.select();try{document.execCommand('copy');note('Number copied');}catch(e){note('Could not copy. Press and hold the number.');}i.remove();}
-function copyText(t){
-  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(function(){note('Number copied');},function(){fallbackCopy(t);});}
-  else fallbackCopy(t);
-}
 
 async function openWallet(kind){
   go('wallet');wv.innerHTML='';
@@ -228,8 +187,8 @@ async function openWallet(kind){
   if(kind==='deposit'){
     wv.appendChild(el('h3','Deposit KSh'));
 
-    // Option 1: automatic M-Pesa (STK push)
-    wv.appendChild(el('b','Option 1: Pay with M-Pesa (automatic)'));
+    // automatic M-Pesa (STK push)
+    wv.appendChild(el('b','Pay with M-Pesa (automatic)'));
     wv.appendChild(el('p','Enter an amount. You get a PIN prompt on your phone and your KSh is added at once.'));
     var am=field('number','Amount of KSh to deposit');
     wv.appendChild(am);
@@ -238,23 +197,6 @@ async function openWallet(kind){
       else note('M-Pesa is not ready. Reload the page.');
     }));
 
-    // Option 2: manual (paste the M-Pesa message, host confirms)
-    wv.appendChild(el('b','Option 2: Send money manually'));
-    wv.appendChild(el('p','1. Send money by M-Pesa to this number:'));
-    var num=el('div',d.depositPhone||'(host has not set a number)','box');
-    num.style.fontSize='22px';num.style.color='#FFD700';num.style.textAlign='center';
-    wv.appendChild(num);
-    wv.appendChild(btn('📋 COPY NUMBER','yellow',function(){copyText(d.depositPhone);}));
-    wv.appendChild(el('p','2. Paste the full M-Pesa message you received. The host will check it and add the money to your KSh balance.'));
-    var ta=document.createElement('textarea');
-    ta.placeholder='Paste M-Pesa message here';
-    ta.style.cssText='width:100%;height:110px;padding:12px;border-radius:10px;border:none;background:#333;color:white;box-sizing:border-box';
-    wv.appendChild(ta);
-    wv.appendChild(btn('SUBMIT FOR CONFIRMATION','green',async function(){
-      var r=await post('/api/deposit/submit',{message:ta.value});
-      if(r.success){await openWallet('deposit');}
-      note(r.msg);
-    }));
     wv.appendChild(el('h4','My deposits'));
     if(!d.deposits.length)wv.appendChild(el('p','None yet.'));
     d.deposits.forEach(function(x){
@@ -296,27 +238,6 @@ async function openHostPay(){
     if(r.success){await openHostPay();}
     note(r.msg);
   }
-  wv.appendChild(el('h3','Deposits to confirm ('+d.deposits.length+')'));
-  if(!d.deposits.length)wv.appendChild(el('p','No pending deposits.'));
-  d.deposits.forEach(function(x){
-    var c=el('div','','box');
-    c.appendChild(el('b',x.name+' ('+x.phone+')'));
-    var m=el('div',x.message);
-    m.style.cssText='white-space:pre-wrap;background:#111;padding:8px;border-radius:8px;margin:6px 0;font-size:13px;word-break:break-word';
-    c.appendChild(m);
-    var a=field('number','KSh to add to this user');
-    c.appendChild(a);
-    c.appendChild(btn('✅ CONFIRM & ADD','green',function(){
-      var amt=parseFloat(a.value);
-      if(!(amt>0)){alert('Type the KSh amount to add');return;}
-      if(!confirm('Add KSh '+amt+' to '+x.name+'?'))return;
-      act('/api/host/deposit/confirm',{id:x.id,amount:amt});
-    }));
-    c.appendChild(btn('❌ REJECT','red',function(){
-      if(confirm('Reject this deposit?'))act('/api/host/deposit/reject',{id:x.id});
-    }));
-    wv.appendChild(c);
-  });
   wv.appendChild(el('h3','Withdrawals ('+d.withdrawals.length+')'));
   if(!d.withdrawals.length)wv.appendChild(el('p','No pending withdrawals.'));
   d.withdrawals.forEach(function(x){
@@ -358,4 +279,4 @@ window.openWallet=openWallet;window.openHostPay=openHostPay;
 
 module.exports = init;
 module.exports.ui = ui;
-                                                                                                                           
+      
