@@ -78,8 +78,11 @@ function init(ctx) {
     const need = ['MPESA_KEY', 'MPESA_SECRET', 'MPESA_SHORTCODE', 'MPESA_PASSKEY', 'MPESA_CALLBACK_BASE', 'MPESA_CB_SECRET'];
     const missing = need.filter(k => !String(E[k] || '').trim());
     if (missing.length) {
-      console.error('MPESA missing env vars:', missing.join(', '));
-      return res.json({ success: false, msg: 'M-Pesa is not set up yet. Missing: ' + missing.join(', ') });
+      // Shows the real variable NAMES the server can see (never the values),
+      // so a typo or extra space in a name on Render becomes visible.
+      const seen = Object.keys(E).filter(k => k.toUpperCase().includes('MPESA')).map(k => JSON.stringify(k)).join(', ');
+      console.error('MPESA missing env vars:', missing.join(', '), 'Seen:', seen);
+      return res.json({ success: false, msg: 'M-Pesa is not set up yet. Missing: ' + missing.join(', ') + '. Names found: ' + seen });
     }
 
     const shortcode = String(E.MPESA_SHORTCODE).trim();
