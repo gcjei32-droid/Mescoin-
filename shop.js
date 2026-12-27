@@ -1,6 +1,10 @@
-// shop.js - Host-only shop with photos. The host posts items (up to 3 photos) with a contact number.
-// Buyers tap Call / WhatsApp / SMS and agree the deal and payment outside the app.
+// shop.js - Host-only shop with photos, plus SELL & EARN.
+// The host posts items with an optional KSh commission. A user gets a personal link and shares it.
+// A customer orders through the link. When the host confirms the sale, the commission moves
+// from the host's KSh balance to the seller's KSh balance.
 // Same pattern as wallet.js. No changes needed in page.js or routes.js.
+
+const crypto = require('crypto');
 
 function init(ctx) {
   const { app, route, q, tx, sessionUser, isHost, round, n, HOST_PHONE } = ctx;
@@ -28,6 +32,25 @@ function init(ctx) {
       created BIGINT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_shop_images_item ON shop_images(item_id);
+    ALTER TABLE shop_items ADD COLUMN IF NOT EXISTS commission NUMERIC(24,2) NOT NULL DEFAULT 0;
+    CREATE TABLE IF NOT EXISTS shop_links (
+      code TEXT PRIMARY KEY,
+      item_id INTEGER NOT NULL,
+      seller_phone TEXT NOT NULL,
+      created BIGINT NOT NULL,
+      UNIQUE (item_id, seller_phone)
+    );
+    CREATE TABLE IF NOT EXISTS shop_orders (
+      id SERIAL PRIMARY KEY,
+      item_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      seller_phone TEXT NOT NULL,
+      buyer_name TEXT NOT NULL,
+      buyer_phone TEXT NOT NULL,
+      commission NUMERIC(24,2) NOT NULL,
+      status TEXT NOT NULL DEFAULT 'new',
+      created BIGINT NOT NULL
+    );
   `);
   ready.catch(e => console.error('shop tables failed', e.message));
 
@@ -48,9 +71,12 @@ function init(ctx) {
     return /^254[71][0-9]{8}$/.test(p) ? p : null;
   }
 
+  const esc = s => String(s).replace(/[&<>"']/g, ch => '&#' + ch.charCodeAt(0) + ';');
+
   const DAY = 24 * 60 * 60 * 1000;
   const MAX_IMAGES = 3;
   const MAX_IMAGE_BYTES = 400000;
+  const MAX_WAITING = 20; // unconfirmed orders allowed per link (limits spam)
 
   // ---------- serve a photo (an <img> tag cannot send a token, so this is public) ----------
   app.get('/api/shop/img/:id', async (req, res) => {
@@ -70,6 +96,118 @@ function init(ctx) {
     }
   });
 
+  // finds the item behind a seller link, only if it can still be ordered
+  async function linkItem(code) {
+    const r = await q(
+      `SELECT l.seller_phone, i.id, i.title, i.description, i.price, i.commission
+       FROM shop_links l JOIN shop_items i ON i.id=l.item_id JOIN users u ON u.phone=l.seller_phone
+       WHERE l.code=$1 AND i.status='available' AND i.expires>$2 AND i.commission>0 AND u.banned IS NOT TRUE`,
+      [String(code || ''), Date.now()]
+    );
+    return r.rows[0];
+  }
+
+  // ---------- public order page (customers do not need an account) ----------
+  app.get('/s/:code', async (req, res) => {
+    try {
+      await ready;
+      const x = await linkItem(req.params.code);
+      const head = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+        '<title>Order</title><style>body{font-family:sans-serif;background:#111;color:#fff;max-width:440px;margin:auto;padding:16px}' +
+        'img{width:100%;border-radius:10px}input,button{width:100%;box-sizing:border-box;padding:12px;margin-top:8px;border-radius:8px;border:0;font-size:16px}' +
+        'button{background:#2e9b4f;color:#fff;font-weight:bold}</style>';
+      if (!x) return res.status(404).send(head + '<p>This item is no longer available.</p>');
+      const im = await q('SELECT id FROM shop_images WHERE item_id=$1 ORDER BY pos, id', [x.id]);
+      const code = String(req.params.code).replace(/[^a-f0-9]/g, '');
+      res.send(head +
+        im.rows.map(i => '<img src="/api/shop/img/' + Number(i.id) + '">').join('') +
+        '<h2>' + esc(x.title) + '</h2><h3>KSh ' + n(x.price).toLocaleString() + '</h3><p>' + esc(x.description) + '</p>' +
+        '<input id="nm" placeholder="Your name"><input id="ph" type="tel" placeholder="Your phone, e.g. 0712345678">' +
+        '<button id="go">ORDER</button><p id="out"></p>' +
+        '<p><small>The shop will contact you. Do not pay before you see the item.</small></p>' +
+        '<script>var g=document.getElementById("go");g.onclick=async function(){g.disabled=true;var o=document.getElementById("out");' +
+        'try{var r=await fetch("/api/shop/order",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:"' + code + '",' +
+        'name:document.getElementById("nm").value,phone:document.getElementById("ph").value})});var d=await r.json();o.textContent=d.msg;if(!d.success)g.disabled=false;}' +
+        'catch(e){o.textContent="Could not send. Try again.";g.disabled=false;}};</script>');
+    } catch (e) {
+      console.error('shop order page', e.message);
+      res.status(500).send('Something went wrong');
+    }
+  });
+
+  w('/api/shop/order', async (req, res) => {
+    const name = String(req.body.name || '').trim().slice(0, 40);
+    const phone = normPhone(req.body.phone);
+    if (name.length < 2 || !phone) return res.json({ success: false, msg: 'Enter your name and a valid phone number' });
+    const x = await linkItem(req.body.code);
+    if (!x) return res.json({ success: false, msg: 'This item is no longer available' });
+    if (normPhone(x.seller_phone) === phone) return res.json({ success: false, msg: 'You cannot order through your own link' });
+    const c = await q(
+      "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE buyer_phone=$3) AS mine FROM shop_orders WHERE item_id=$1 AND status='new' AND (seller_phone=$2 OR buyer_phone=$3)",
+      [x.id, x.seller_phone, phone]
+    );
+    if (n(c.rows[0].mine) > 0) return res.json({ success: false, msg: 'You already ordered this. The shop will contact you.' });
+    if (n(c.rows[0].total) >= MAX_WAITING) return res.json({ success: false, msg: 'Too many waiting orders. Try again later.' });
+    await q(
+      'INSERT INTO shop_orders(item_id,title,seller_phone,buyer_name,buyer_phone,commission,created) VALUES($1,$2,$3,$4,$5,$6,$7)',
+      [x.id, x.title, x.seller_phone, name, phone, x.commission, Date.now()]
+    );
+    res.json({ success: true, msg: 'Order received. The shop will contact you.' });
+  });
+
+  // ---------- user: get my selling link ----------
+  w('/api/shop/sell', async (req, res) => {
+    const u = await sessionUser(req, res); if (!u) return;
+    if (isHost(u)) return res.json({ success: false, msg: 'The host cannot earn commission' });
+    const id = parseInt(req.body.id, 10) || 0;
+    const it = await q("SELECT 1 FROM shop_items WHERE id=$1 AND status='available' AND expires>$2 AND commission>0", [id, Date.now()]);
+    if (!it.rows[0]) return res.json({ success: false, msg: 'This item has no commission now' });
+    await q('INSERT INTO shop_links(code,item_id,seller_phone,created) VALUES($1,$2,$3,$4) ON CONFLICT (item_id,seller_phone) DO NOTHING',
+      [crypto.randomBytes(8).toString('hex'), id, u.phone, Date.now()]);
+    const r = await q('SELECT code FROM shop_links WHERE item_id=$1 AND seller_phone=$2', [id, u.phone]);
+    res.json({ success: true, path: '/s/' + r.rows[0].code });
+  });
+
+  // ---------- orders: the host sees all, a seller sees their own ----------
+  w('/api/shop/orders', async (req, res) => {
+    const u = await sessionUser(req, res); if (!u) return;
+    const host = isHost(u);
+    const r = await q(
+      `SELECT o.*, s.name AS seller_name FROM shop_orders o LEFT JOIN users s ON s.phone=o.seller_phone
+       WHERE ($1::boolean OR o.seller_phone=$2) ORDER BY (o.status='new') DESC, o.id DESC LIMIT 100`,
+      [host, u.phone]
+    );
+    res.json({
+      success: true,
+      isHost: host,
+      orders: r.rows.map(o => ({
+        id: o.id, title: o.title, commission: n(o.commission), status: o.status, seller: o.seller_name,
+        buyer: o.buyer_name, phone: host ? o.buyer_phone : null
+      }))
+    });
+  });
+
+  // ---------- host only: confirm (pays commission) or cancel ----------
+  w('/api/shop/order/close', async (req, res) => {
+    const h = await hostSession(req, res); if (!h) return;
+    const paid = req.body.paid === true;
+    const out = await tx(async c => {
+      const r = await c.query('SELECT * FROM shop_orders WHERE id=$1 FOR UPDATE', [parseInt(req.body.id, 10) || 0]);
+      const o = r.rows[0];
+      if (!o || o.status !== 'new') return { success: false, msg: 'Order already closed' };
+      if (paid) {
+        const s = await c.query('SELECT 1 FROM users WHERE phone=$1 AND banned IS NOT TRUE', [o.seller_phone]);
+        if (!s.rows[0]) return { success: false, msg: 'This seller is blocked. Cancel the order.' };
+        const d = await c.query('UPDATE users SET ksh=ksh-$1 WHERE phone=$2 AND ksh>=$1', [o.commission, h.phone]);
+        if (!d.rowCount) return { success: false, msg: 'Deposit KSh first to pay the commission' };
+        await c.query('UPDATE users SET ksh=ksh+$1 WHERE phone=$2', [o.commission, o.seller_phone]);
+      }
+      await c.query('UPDATE shop_orders SET status=$1 WHERE id=$2', [paid ? 'paid' : 'cancelled', o.id]);
+      return { success: true, msg: paid ? 'Sale confirmed. Commission paid.' : 'Order cancelled' };
+    });
+    res.json(out);
+  });
+
   // ---------- anyone logged in: list items ----------
   w('/api/shop/list', async (req, res) => {
     const u = await sessionUser(req, res); if (!u) return;
@@ -81,7 +219,7 @@ function init(ctx) {
     })().catch(() => {});
 
     const r = await q(
-      'SELECT id,title,description,price,currency,contact,status FROM shop_items WHERE expires > $1 ORDER BY id DESC LIMIT 100',
+      'SELECT id,title,description,price,currency,contact,status,commission FROM shop_items WHERE expires > $1 ORDER BY id DESC LIMIT 100',
       [Date.now()]
     );
     const ids = r.rows.map(x => x.id);
@@ -96,7 +234,7 @@ function init(ctx) {
       isHost: isHost(u),
       items: r.rows.map(x => ({
         id: x.id, title: x.title, description: x.description,
-        price: x.price === null ? null : n(x.price), currency: x.currency,
+        price: x.price === null ? null : n(x.price), currency: x.currency, commission: n(x.commission),
         contact: x.contact, status: x.status, images: map[x.id] || []
       }))
     });
@@ -117,6 +255,11 @@ function init(ctx) {
     }
     const currency = req.body.currency === 'MES' ? 'MES' : 'KSh';
 
+    const commission = round(n(req.body.commission || 0));
+    if (commission !== 0 && !(commission > 0 && currency === 'KSh' && price !== null && commission < price)) {
+      return res.json({ success: false, msg: 'Commission needs a KSh price and must be less than the price' });
+    }
+
     const contact = normPhone(req.body.contact || h.phone || HOST_PHONE);
     if (!contact) return res.json({ success: false, msg: 'Enter a valid phone number, e.g. 0712345678' });
 
@@ -135,8 +278,8 @@ function init(ctx) {
 
     await tx(async c => {
       const ins = await c.query(
-        'INSERT INTO shop_items(host_phone,title,description,price,currency,contact,created,expires) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id',
-        [h.phone, title, description, price, currency, contact, Date.now(), Date.now() + 30 * DAY]
+        'INSERT INTO shop_items(host_phone,title,description,price,currency,contact,created,expires,commission) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id',
+        [h.phone, title, description, price, currency, contact, Date.now(), Date.now() + 30 * DAY, commission]
       );
       const id = ins.rows[0].id;
       for (let i = 0; i < bufs.length; i++) {
@@ -190,7 +333,6 @@ var _go=go;go=function(v){_go(v);sv.style.display=(v==='shop')?'block':'none';};
 var STATUS={available:'Available',reserved:'Reserved',sold:'Sold'};
 var MAXPHOTOS=3;
 var BRAND='#e8421f';
-
 // ---------- styles for the marketplace look ----------
 var st=document.createElement('style');
 st.textContent=[
@@ -273,6 +415,7 @@ function postForm(){
   [['KSh','Price in KSh'],['MES','Price in MES coins']].forEach(function(c){
     var o=document.createElement('option');o.value=c[0];o.textContent=c[1];cu.appendChild(o);
   });
+  var cm=field('number','Seller commission in KSh (empty = none)');
   var ph=field('tel','Contact phone (empty = your number)');
 
   // photos
@@ -307,7 +450,7 @@ function postForm(){
     drawPrev();
   };
 
-  f.appendChild(t);f.appendChild(ds);f.appendChild(pr);f.appendChild(cu);f.appendChild(ph);
+  f.appendChild(t);f.appendChild(ds);f.appendChild(pr);f.appendChild(cu);f.appendChild(cm);f.appendChild(ph);
   f.appendChild(el('p','Photos (up to '+MAXPHOTOS+')'));
   f.appendChild(fi);f.appendChild(prev);
 
@@ -316,7 +459,7 @@ function postForm(){
     if(busy)return;
     busy=true;
     try{
-      var r=await post('/api/shop/post',{title:t.value,description:ds.value,price:pr.value,currency:cu.value,contact:ph.value,images:picked});
+      var r=await post('/api/shop/post',{title:t.value,description:ds.value,price:pr.value,currency:cu.value,commission:cm.value,contact:ph.value,images:picked});
       note(r.msg);
       if(r.success)openShop();
     }catch(e){note('Could not post. Try again with smaller photos.');}
@@ -329,6 +472,47 @@ async function hostAct(path,body){
   var r=await post(path,body);
   note(r.msg);
   if(r.success)openShop();
+}
+
+// ---------- sell and earn ----------
+async function getLink(x,box){
+  var r=await post('/api/shop/sell',{id:x.id});
+  if(!r.success){note(r.msg);return;}
+  var url=location.origin+r.path;
+  box.innerHTML='';
+  var a=el('div',url);a.style.cssText='word-break:break-all;margin-top:8px';
+  box.appendChild(a);
+  box.appendChild(link('Share on WhatsApp','https://wa.me/?text='+encodeURIComponent(x.title+' - '+priceText(x)+' '+url),'#25D366',true));
+}
+
+async function openOrders(){
+  go('shop');sv.innerHTML='';
+  var d=await post('/api/shop/orders',{});
+  if(!d.success){note(d.msg);return;}
+  sv.appendChild(btn('← Back to shop','grey',function(){openShop();}));
+  if(!d.orders.length)sv.appendChild(el('p','No orders yet.'));
+  d.orders.forEach(function(o){
+    var c=el('div','');c.className='sh-detail';
+    c.appendChild(el('b',o.title));
+    c.appendChild(el('div','Commission: KSh '+o.commission+' - '+(o.status==='new'?'Waiting':o.status)));
+    c.appendChild(el('div','Customer: '+o.buyer));
+    if(d.isHost){
+      c.appendChild(el('div','Seller: '+o.seller));
+      c.appendChild(link('📞 '+o.phone,'tel:+'+o.phone,'#1f6feb'));
+      if(o.status==='new'){
+        c.appendChild(btn('Confirm sale and pay commission','green',async function(){
+          if(!confirm('Did you receive the money and deliver?'))return;
+          var r=await post('/api/shop/order/close',{id:o.id,paid:true});
+          note(r.msg);openOrders();
+        }));
+        c.appendChild(btn('Cancel order','red',async function(){
+          var r=await post('/api/shop/order/close',{id:o.id,paid:false});
+          note(r.msg);openOrders();
+        }));
+      }
+    }
+    sv.appendChild(c);
+  });
 }
 
 // ---------- small product card for the two-column feed ----------
@@ -351,6 +535,7 @@ function feedCard(x,onOpen){
   var pr=el('div',priceText(x));pr.className='sh-price';
   var tg=el('span',STATUS[x.status]||x.status);tg.className='sh-tag '+x.status;
   info.appendChild(ti);info.appendChild(pr);info.appendChild(tg);
+  if(x.commission>0&&x.status==='available')info.appendChild(el('div','Earn KSh '+x.commission));
   c.appendChild(info);
   c.onclick=function(){onOpen(x);};
   return c;
@@ -381,6 +566,11 @@ function detail(x,host){
     var dd=el('div',x.description);
     dd.style.cssText='white-space:pre-wrap;margin:10px 0;word-break:break-word';
     c.appendChild(dd);
+  }
+  if(!host&&x.commission>0&&x.status==='available'){
+    var box=el('div','');
+    c.appendChild(btn('SELL THIS and earn KSh '+x.commission,'yellow',function(){getLink(x,box);}));
+    c.appendChild(box);
   }
   if(x.status!=='sold'){
     var msg=encodeURIComponent('Hi, I am interested in "'+x.title+'". Is it still available?');
@@ -436,6 +626,8 @@ async function openShop(){
   }
   bar.appendChild(tabs);
   lv.appendChild(bar);
+
+  lv.appendChild(btn(d.isHost?'Customer orders':'My sales','grey',function(){openOrders();}));
 
   if(d.isHost){
     var pf=postForm();pf.style.display='none';
