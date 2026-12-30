@@ -720,3 +720,15 @@ new MutationObserver(apply).observe(sv,{childList:true,subtree:true,attributes:t
 window.addEventListener('scroll',check,true);
 })();
 </script>`;
+module.exports.ui = module.exports.ui + `<style>
+body:has(#shopView[style*="block"]),
+body:has(#shopView[style*="block"]) #appPage{background:#f2f2f2!important}
+body #shopView{background:#f2f2f2;color:#222}
+body #shopView .sh-bar{background:#f2f2f2}
+body #shopView .sh-top input{background:#fff;color:#222}
+body #shopView .sh-tab{color:#666}
+body #shopView .sh-tab.on{color:#222}
+body #shopView .sh-card,body #shopView .sh-detail,body #shopView .box{background:#fff;color:#222}
+body #shopView .sh-price,body #shopView .sh-big{color:#111}
+body #shopView .box input,body #shopView .box select,body #shopView .box textarea{background:#eee!important;color:#222!important}
+</style>`;
