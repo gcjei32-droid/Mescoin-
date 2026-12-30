@@ -732,3 +732,6 @@ body #shopView .sh-card,body #shopView .sh-detail,body #shopView .box{background
 body #shopView .sh-price,body #shopView .sh-big{color:#111}
 body #shopView .box input,body #shopView .box select,body #shopView .box textarea{background:#eee!important;color:#222!important}
 </style>`;
+module.exports.ui = module.exports.ui + `<style>
+#appPage:has(> #shopView[style*="block"]) > *:not(#shopView){display:none!important}
+</style>`;
