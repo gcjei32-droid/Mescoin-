@@ -449,4 +449,34 @@ route('/api/host/removecoins', async (req, res) => {
 });
 
 };
-                                  
+// ---------- NEW slow price (this replaces the old one above) ----------
+async function updatePrice() {
+  await tx(async c => {
+    await c.query('SELECT pg_advisory_xact_lock(7001)');
+    const last = (await c.query('SELECT price, created FROM price_history ORDER BY id DESC LIMIT 1')).rows[0];
+    if (!last || Date.now() - n(last.created) < 60 * 60 * 1000) return; // once an hour
+    const o = await c.query("SELECT o.owner_phone, o.type, SUM(o.mes) AS mes, MAX(u.ksh) AS ksh FROM orders o JOIN users u ON u.phone=o.owner_phone WHERE o.status='open' GROUP BY o.type, o.owner_phone");
+    const cur = n(last.price);
+    let buy = 0, sell = 0;
+    const people = new Set();
+    o.rows.forEach(x => {
+      let v = Math.min(n(x.mes), 1000); // one person counts for 1000 MES at most
+      if (x.type === 'buy') { v = Math.min(v, n(x.ksh) / cur); buy += v; }
+      else sell += v;
+      if (v >= 1) people.add(x.owner_phone);
+    });
+    if (people.size < 5 || !(buy + sell > 0)) return; // needs 5 people
+
+    let b = (await c.query('SELECT price FROM price_history WHERE created <= $1 ORDER BY id DESC LIMIT 1', [Date.now() - 24 * 3600 * 1000])).rows[0];
+    if (!b) b = (await c.query('SELECT price FROM price_history ORDER BY id ASC LIMIT 1')).rows[0];
+    const base = n(b.price);
+
+    const pressure = (buy - sell) / (buy + sell);
+    let next = cur * (1 + pressure * 0.005); // 0.5% at most
+    if (pressure > 0) next = Math.max(cur, Math.min(next, base * 1.05)); // about 5% a day
+    else next = Math.min(cur, Math.max(next, base * 0.95));
+    next = Math.min(1000000, Math.max(0.01, Math.round(next * 10000) / 10000));
+    if (next === cur) return;
+    await c.query('INSERT INTO price_history(price,created) VALUES($1,$2)', [next, Date.now()]);
+  });
+}                                  
