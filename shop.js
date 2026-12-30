@@ -678,3 +678,45 @@ window.openShop=openShop;
 
 module.exports = init;
 module.exports.ui = ui;
+// ---------- shop loads more items on scroll ----------
+module.exports.ui = ui + `<script>
+(function(){
+var sv=document.getElementById('shopView');
+if(!sv)return;
+var p=document.createElement('p');
+p.textContent='⏳ Loading...';
+p.style.textAlign='center';
+var limit=4,busy=false,head=null;
+
+function apply(){
+  var feed=sv.querySelector('.sh-feed');
+  if(!feed){
+    if(!sv.firstChild)sv.appendChild(p);
+    else if(p.parentNode===sv&&sv.children.length>1)sv.removeChild(p);
+    return;
+  }
+  if(feed.nextSibling!==p)feed.parentNode.insertBefore(p,feed.nextSibling);
+  var first=feed.querySelector('.sh-card');
+  if(first!==head){head=first;limit=4;}
+  var hidden=false;
+  feed.querySelectorAll('.sh-col').forEach(function(col){
+    col.querySelectorAll('.sh-card').forEach(function(c,i){
+      c.style.display=i<limit?'':'none';
+      if(i>=limit)hidden=true;
+    });
+  });
+  p.style.display=hidden?'block':'none';
+  check();
+}
+
+function check(){
+  if(busy||!sv.querySelector('.sh-feed')||!p.offsetParent)return;
+  if(p.getBoundingClientRect().top>window.innerHeight)return;
+  busy=true;
+  setTimeout(function(){limit+=4;busy=false;apply();},700);
+}
+
+new MutationObserver(apply).observe(sv,{childList:true,subtree:true,attributes:true,attributeFilter:['style']});
+window.addEventListener('scroll',check,true);
+})();
+</script>`;
