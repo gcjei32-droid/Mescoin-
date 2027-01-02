@@ -27,13 +27,6 @@ h1{font-size:24px;margin:6px 0 14px}
 #appPage p{margin:8px 0}
 #note:empty{display:none}
 button{border-radius:14px}
-#homeView{padding-bottom:100px}
-#homeView hr{border:none;border-top:1px solid #333;margin:18px 0}
-#hostRow{display:flex;gap:8px}
-#hostRow button{flex:1;background:#2b1a1a;color:#ff8a80;border:1px solid #6b2b2b;font-size:12px}
-#dock{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:space-around;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:#161616;border-top:1px solid #2e2e2e;border-radius:22px 22px 0 0;z-index:999}
-#dock button{width:auto;flex:1;margin:0;padding:0;background:none;color:#eee;font-size:13px;font-weight:bold}
-#dock i{display:flex;align-items:center;justify-content:center;width:54px;height:54px;margin:0 auto 5px;border-radius:50%;background:#262626;border:2px solid #FFD700;font-style:normal;font-size:24px}
 body{background:#081226}
 .card,#dock{background:#101e3d!important;border-color:#22376b!important}
 .box,input,.ord,#detail,#chat,.msg{background:#182a52}
@@ -43,7 +36,17 @@ body{background:#081226}
 h1,.foot a,#note,#tStatus,#mp{color:#6ec6ff!important}
 .yellow{background:#4da3ff;color:#fff}
 #dock i{background:#182a52;border-color:#4da3ff}
-</style></head><body><h1>🪙 MESCOIN</h1>
+#top{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+#top h1{margin:0}
+#topDep{width:auto;padding:10px 18px;margin:0}
+.hid{display:none!important}
+#appPage{margin-bottom:70px}
+#nav{position:fixed;left:0;right:0;bottom:0;display:flex;align-items:flex-end;padding:8px 4px calc(8px + env(safe-area-inset-bottom));background:#101e3d;border-top:1px solid #22376b;z-index:999}
+#nav button{flex:1;width:auto;margin:0;padding:0;background:none;color:#8fa3c8;font-size:12px}
+#nav i{display:block;font-style:normal;font-size:22px;margin-bottom:3px}
+#nav button.on{color:#6ec6ff}
+#nav .mid i{width:58px;height:58px;line-height:58px;margin:-30px auto 3px;border-radius:50%;background:#4da3ff;color:#fff;font-size:28px;border:4px solid #101e3d}
+</style></head><body><div id="top"><h1>🪙 MESCOIN</h1><button id="topDep" class="yellow" data-p="1" style="display:none" onclick="use('deposit ksh')">Deposit</button></div>
 <div id="loginPage" class="card"><h2>Welcome</h2>
 <input id="name" placeholder="Your Name"><input id="phone" placeholder="Phone e.g 0722000000"><input id="pin" type="password" inputmode="numeric" maxlength="4" placeholder="4-digit PIN e.g 1234">
 <button class="yellow" onclick="signup()">CREATE ACCOUNT</button><button class="green" onclick="login()">LOGIN</button><p id="msg"></p></div>
@@ -55,14 +58,19 @@ h1,.foot a,#note,#tStatus,#mp{color:#6ec6ff!important}
 <div id="homeView">
 <div class="row"><button class="yellow" onclick="openMarket('buy')">BUY</button><button class="green" onclick="openMarket('sell')">SELL</button></div>
 <button class="grey" onclick="openMine()">MY ORDERS &amp; TRADES</button>
+</div>
+<div id="profileView" style="display:none">
+<button class="grey" id="wdBtn" data-p="1" onclick="use('withdraw ksh')">🏧 Withdraw KSh</button>
+<button class="red" id="hwBtn" data-p="1" style="display:none" onclick="use('host: withdrawals')">💳 Host: withdrawals</button>
 <button id="hostBtn" class="red" style="display:none" onclick="openHost()">🛡️ HOST: DISPUTES</button>
-<hr><h3>Send Mescoin</h3>
+<h3>Send Mescoin</h3>
 <input id="toPhone" placeholder="To Phone - must have account"><input id="sendMes" type="number" placeholder="MES to send"><input id="sendPin" type="password" inputmode="numeric" maxlength="4" placeholder="Your PIN">
 <button class="yellow" onclick="sendCoin()">SEND</button>
 <button class="grey" onclick="location.reload()">Logout</button>
 </div>
 <div id="marketView" style="display:none">
 <button class="grey" onclick="go('home')">← Back</button>
+<div class="row"><button class="yellow" onclick="openMarket('buy')">BUY</button><button class="green" onclick="openMarket('sell')">SELL</button></div>
 <h3 id="mTitle"></h3>
 <div id="list"></div>
 <div id="detail" style="display:none">
@@ -101,6 +109,13 @@ h1,.foot a,#note,#tStatus,#mp{color:#6ec6ff!important}
 <div id="hostList"></div>
 </div>
 </div>
+<div id="nav" style="display:none">
+<button data-v="home" onclick="tab('home')"><i>🏠</i>Home</button>
+<button data-v="mine" onclick="tab('mine')"><i>📋</i>Orders</button>
+<button data-v="market" class="mid" onclick="tab('market')"><i>⇄</i>Buy/Sell</button>
+<button data-p="1" onclick="use('shop')"><i>🛍️</i>Shop</button>
+<button data-v="profile" onclick="tab('profile')"><i>👤</i>Profile</button>
+</div>
 <div class="foot"><a href="/about">About</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></div>
 <script>
 let token="",me=null,mode="",cur=null,curTrade=null,timer=null,lastCount=-1,lastKey="",lastRole="",priceTimer=null;
@@ -111,12 +126,13 @@ function btn(text,cls,fn){let b=el('button',text,cls);b.onclick=fn;return b;}
 function note(t){$('note').innerText=t||'';}
 async function post(url,body){body.token=token;let r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let d=await r.json();if(d.auth){alert(d.msg);location.reload();}return d;}
 function stopPoll(){if(timer){clearInterval(timer);timer=null;}}
-function go(v){stopPoll();if(v!=='trade')curTrade=null;['home','market','mine','trade','host'].forEach(x=>{$(x+'View').style.display=(x===v)?'block':'none';});note('');}
+function go(v){stopPoll();if(v!=='trade')curTrade=null;['home','market','mine','trade','host','profile'].forEach(x=>{$(x+'View').style.display=(x===v)?'block':'none';});note('');document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));}
 function show(u){me=u;$('uName').innerText=u.name;$('coins').innerText=u.coins;$('hostBtn').style.display=u.isHost?'block':'none';}
-function enter(d){token=d.token;$('loginPage').style.display='none';$('appPage').style.display='block';show(d.user);go('home');loadPrice();if(!priceTimer)priceTimer=setInterval(loadPrice,15000);}
+function enter(d){token=d.token;$('loginPage').style.display='none';$('appPage').style.display='block';$('nav').style.display='flex';$('topDep').style.display='block';show(d.user);go('home');loadPrice();if(!priceTimer)priceTimer=setInterval(loadPrice,15000);}
 async function signup(){let d=await post('/api/signup',{name:$('name').value,phone:$('phone').value,pin:$('pin').value});$('msg').innerText=d.msg;if(d.success)enter(d);}
 async function login(){let d=await post('/api/login',{phone:$('phone').value,pin:$('pin').value});$('msg').innerText=d.msg;if(d.success)enter(d);}
 async function sendCoin(){let d=await post('/api/send',{toPhone:$('toPhone').value,coins:parseFloat($('sendMes').value),pin:$('sendPin').value});note(d.msg);$('sendPin').value='';if(d.success)show(d.user);}
+
 function drawSpark(h){
   let s=$('spark');while(s.firstChild)s.removeChild(s.firstChild);
   if(!h||h.length<2)return;
@@ -189,7 +205,6 @@ async function postOrder(){
   note(d.msg);$('pPin').value='';
   if(d.success){show(d.user);$('pMes').value='';}
 }
-
 async function openMine(){go('mine');$('cPin').value='';await loadMine();}
 async function loadMine(){
   let t=await post('/api/trade/mine',{});
@@ -342,19 +357,12 @@ async function sendChat(){
   if(!d.success)note(d.msg);
   refreshTrade();
 }
+function orig(t){return Array.from(document.querySelectorAll('#appPage button, #appPage a')).find(x=>!x.dataset.p&&x.textContent.trim().toLowerCase().endsWith(t));}
+function closeExtra(){document.querySelectorAll('#appPage button').forEach(b=>{if(b.offsetParent&&b.textContent.trim().startsWith('←')&&!b.closest('#marketView,#mineView,#tradeView,#hostView,#profileView'))b.click();});}
+function tab(v){closeExtra();if(v==='mine')openMine();else if(v==='market')openMarket('buy');else go(v);window.scrollTo(0,0);}
+function use(t){closeExtra();go('home');let b=orig(t);if(b){b.click();window.scrollTo(0,0);}else note('Still loading, tap again.');}
 setInterval(function(){
-  let dock=$('dock'),row=$('hostRow');
-  if(!dock){dock=el('div');dock.id='dock';$('homeView').appendChild(dock);}
-  if(!row){row=el('div');row.id='hostRow';$('homeView').insertBefore(row,$('homeView').querySelector('hr'));}
-  function find(t){return Array.from(document.querySelectorAll('#appPage button, #appPage a')).find(x=>x.textContent.trim().toLowerCase().endsWith(t));}
-  [['deposit ksh','💰','Deposit'],['withdraw ksh','🏧','Withdraw'],['shop','🛍️','Shop']].forEach(k=>{
-    if(dock.querySelector('[data-k="'+k[2]+'"]'))return;
-    let b=find(k[0]);if(!b)return;
-    b.dataset.k=k[2];b.className='';b.textContent='';
-    b.appendChild(el('i',k[1]));b.appendChild(el('span',k[2]));
-    dock.appendChild(b);
-  });
-  [find('host: withdrawals'),$('hostBtn')].forEach(b=>{if(b&&b.parentNode!==row)row.appendChild(b);});
+  ['deposit ksh','withdraw ksh','shop','host: withdrawals'].forEach(t=>{let b=orig(t);if(!b)return;b.classList.add('hid');if(t==='host: withdrawals')$('hwBtn').style.display=b.style.display==='none'?'none':'block';});
 },500);
 </script></body></html>
 `;
