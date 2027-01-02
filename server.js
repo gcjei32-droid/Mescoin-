@@ -197,7 +197,6 @@ app.get('/ads.txt', (req, res) => res.type('text/plain').send('google.com, pub-8
 
 const ADS = `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8670023382303401"
      crossorigin="anonymous"></script>`;
-
 // ---------- PWA (installable app) ----------
 app.get('/manifest.json', (req, res) => res.type('application/manifest+json').send(JSON.stringify({
   name: 'Mescoin',
@@ -212,7 +211,114 @@ app.get('/manifest.json', (req, res) => res.type('application/manifest+json').se
     { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }
   ]
 })));
-app.get('/sw.js', (req, res) => res.type('application/javascript').send("self.addEventListener('fetch',function(){});"));
+// ---------- Push notifications ----------
+const webpush = require('web-push');
+let vapid = null;
+
+async function initPush() {
+  await q('CREATE TABLE IF NOT EXISTS app_keys (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  await q('CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, phone TEXT NOT NULL, sub TEXT NOT NULL)');
+  // the keys are made once and saved in your database, so nothing to set in Render
+  await q("INSERT INTO app_keys(name,value) VALUES('vapid',$1) ON CONFLICT (name) DO NOTHING", [JSON.stringify(webpush.generateVAPIDKeys())]);
+  vapid = JSON.parse((await q("SELECT value FROM app_keys WHERE name='vapid'")).rows[0].value);
+  webpush.setVapidDetails('https://mescoin-1.onrender.com', vapid.publicKey, vapid.privateKey);
+}
+initPush().catch(e => console.error('push setup failed', e.message));
+
+async function notify(phone, title, body) {
+  if (!vapid || !phone) return;
+  const r = await q('SELECT endpoint, sub FROM push_subs WHERE phone=$1', [phone]);
+  for (const x of r.rows) {
+    try { await webpush.sendNotification(JSON.parse(x.sub), JSON.stringify({ title, body })); }
+    catch (e) {
+      if (e.statusCode === 404 || e.statusCode === 410) await q('DELETE FROM push_subs WHERE endpoint=$1', [x.endpoint]);
+      else console.error('push failed', e.message);
+    }
+  }
+}
+
+// what sends a notification
+async function afterAction(path, b) {
+  if (path === '/api/send') {
+    await notify(String(b.toPhone || '').trim(), 'Mescoin received', 'You received ' + round(n(b.coins)) + ' MES');
+  } else if (path === '/api/market/accept') {
+    const o = (await q('SELECT owner_phone, type, mes FROM orders WHERE id=$1', [String(b.orderId || '')])).rows[0];
+    if (o) await notify(o.owner_phone, 'Order completed', 'Your ' + o.type + ' order of ' + n(o.mes) + ' MES is done');
+  } else if (path === '/api/trade/report') {
+    await notify(HOST_PHONE, 'New dispute', 'A user reported a trade');
+  }
+}
+
+const PUSH_UI = `<script>
+(function(){
+  if(!('serviceWorker' in navigator)||!('PushManager' in window))return;
+  var saved='';
+  async function subscribe(){
+    var reg=await navigator.serviceWorker.ready;
+    var key=(await (await fetch('/api/push/key')).json()).key;
+    var raw=atob((key+'==='.slice((key.length+3)%4)).replace(/-/g,'+').replace(/_/g,'/'));
+    var bytes=Uint8Array.from(raw,function(c){return c.charCodeAt(0);});
+    var sub=await reg.pushManager.getSubscription()||await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
+    var d=await post('/api/push/sub',{sub:sub.toJSON()});
+    if(!d.success)throw new Error(d.msg);
+  }
+  var b=document.createElement('button');
+  b.className='green p';
+  b.textContent='🔔 Turn on notifications';
+  b.onclick=async function(){
+    try{
+      if(await Notification.requestPermission()!=='granted'){note('Notifications are blocked in your browser settings.');return;}
+      await subscribe();saved=token;note('Notifications are on.');
+    }catch(e){note('Could not turn on notifications. Try again.');}
+  };
+  document.getElementById('homeView').appendChild(b);
+  setInterval(function(){
+    if(token&&token!==saved&&Notification.permission==='granted'){saved=token;subscribe().catch(function(){saved='';});}
+  },3000);
+})();
+</script>`;
+
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const send = res.send.bind(res);
+    res.send = html => {
+      const s = String(html), i = s.lastIndexOf('</body>');
+      return send(i < 0 ? s : s.slice(0, i) + PUSH_UI + s.slice(i));
+    };
+  } else if (req.method === 'POST') {
+    const json = res.json.bind(res);
+    res.json = d => {
+      if (d && d.success) afterAction(req.path, req.body || {}).catch(e => console.error('notify failed', e.message));
+      return json(d);
+    };
+  }
+  next();
+});
+
+app.get('/api/push/key', (req, res) => res.json({ key: vapid ? vapid.publicKey : '' }));
+app.post('/api/push/sub', async (req, res) => {
+  try {
+    const u = await sessionUser(req, res);
+    if (!u) return;
+    const sub = req.body.sub;
+    if (!sub || !String(sub.endpoint).startsWith('https://')) return res.json({ success: false, msg: 'Bad subscription' });
+    await q('INSERT INTO push_subs(endpoint,phone,sub) VALUES($1,$2,$3) ON CONFLICT (endpoint) DO UPDATE SET phone=$2, sub=$3',
+      [sub.endpoint, u.phone, JSON.stringify(sub)]);
+    res.json({ success: true });
+  } catch (e) { console.error('push sub', e.message); res.json({ success: false, msg: 'Server error' }); }
+});
+
+app.get('/sw.js', (req, res) => res.type('application/javascript').send(`
+self.addEventListener('fetch',function(){});
+self.addEventListener('push',function(e){
+  var d=e.data?e.data.json():{};
+  e.waitUntil(self.registration.showNotification(d.title||'Mescoin',{body:d.body||'',icon:'/icon-192.png'}));
+});
+self.addEventListener('notificationclick',function(e){
+  e.notification.close();
+  e.waitUntil(clients.openWindow('/'));
+});
+`));
 app.get('/icon-192.png', (req, res) => res.sendFile(__dirname + '/icon-192.png'));
 app.get('/icon-512.png', (req, res) => res.sendFile(__dirname + '/icon-512.png'));
 
@@ -365,4 +471,3 @@ const PORT = process.env.PORT || 10000;
     app.listen(PORT, () => console.log('Running on ' + PORT + (useRedis() ? ' (Redis on)' : ' (Redis off)')));
   } catch (e) { console.error('Startup failed', e); process.exit(1); }
 })();
-    
