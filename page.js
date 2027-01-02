@@ -46,6 +46,8 @@ h1,.foot a,#note,#tStatus,#mp{color:#6ec6ff!important}
 #nav i{display:block;font-style:normal;font-size:22px;margin-bottom:3px}
 #nav button.on{color:#6ec6ff}
 #nav .mid i{width:58px;height:58px;line-height:58px;margin:-30px auto 3px;border-radius:50%;background:#4da3ff;color:#fff;font-size:28px;border:4px solid #101e3d}
+#homeView:not(.prof)>.p{display:none!important}
+#homeView.prof>:not(.p){display:none!important}
 </style></head><body><div id="top"><h1>🪙 MESCOIN</h1><button id="topDep" class="yellow" data-p="1" style="display:none" onclick="use('deposit ksh')">Deposit</button></div>
 <div id="loginPage" class="card"><h2>Welcome</h2>
 <input id="name" placeholder="Your Name"><input id="phone" placeholder="Phone e.g 0722000000"><input id="pin" type="password" inputmode="numeric" maxlength="4" placeholder="4-digit PIN e.g 1234">
@@ -58,15 +60,14 @@ h1,.foot a,#note,#tStatus,#mp{color:#6ec6ff!important}
 <div id="homeView">
 <div class="row"><button class="yellow" onclick="openMarket('buy')">BUY</button><button class="green" onclick="openMarket('sell')">SELL</button></div>
 <button class="grey" onclick="openMine()">MY ORDERS &amp; TRADES</button>
-</div>
-<div id="profileView" style="display:none">
-<button class="grey" id="wdBtn" data-p="1" onclick="use('withdraw ksh')">🏧 Withdraw KSh</button>
-<button class="red" id="hwBtn" data-p="1" style="display:none" onclick="use('host: withdrawals')">💳 Host: withdrawals</button>
-<button id="hostBtn" class="red" style="display:none" onclick="openHost()">🛡️ HOST: DISPUTES</button>
-<h3>Send Mescoin</h3>
-<input id="toPhone" placeholder="To Phone - must have account"><input id="sendMes" type="number" placeholder="MES to send"><input id="sendPin" type="password" inputmode="numeric" maxlength="4" placeholder="Your PIN">
-<button class="yellow" onclick="sendCoin()">SEND</button>
-<button class="grey" onclick="location.reload()">Logout</button>
+<button class="grey p" id="wdBtn" data-p="1" onclick="use('withdraw ksh')">🏧 Withdraw KSh</button>
+<button class="red p" id="hwBtn" data-p="1" style="display:none" onclick="use('host: withdrawals')">💳 Host: withdrawals</button>
+<button id="hostBtn" class="red p" style="display:none" onclick="openHost()">🛡️ HOST: DISPUTES</button>
+<hr class="hid">
+<h3 class="p">Send Mescoin</h3>
+<input class="p" id="toPhone" placeholder="To Phone - must have account"><input class="p" id="sendMes" type="number" placeholder="MES to send"><input class="p" id="sendPin" type="password" inputmode="numeric" maxlength="4" placeholder="Your PIN">
+<button class="yellow p" onclick="sendCoin()">SEND</button>
+<button class="grey p" onclick="location.reload()">Logout</button>
 </div>
 <div id="marketView" style="display:none">
 <button class="grey" onclick="go('home')">← Back</button>
@@ -126,7 +127,7 @@ function btn(text,cls,fn){let b=el('button',text,cls);b.onclick=fn;return b;}
 function note(t){$('note').innerText=t||'';}
 async function post(url,body){body.token=token;let r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let d=await r.json();if(d.auth){alert(d.msg);location.reload();}return d;}
 function stopPoll(){if(timer){clearInterval(timer);timer=null;}}
-function go(v){stopPoll();if(v!=='trade')curTrade=null;['home','market','mine','trade','host','profile'].forEach(x=>{$(x+'View').style.display=(x===v)?'block':'none';});note('');document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));}
+function go(v){stopPoll();if(v!=='trade')curTrade=null;['home','market','mine','trade','host'].forEach(x=>{$(x+'View').style.display=(x===v||(x==='home'&&v==='profile'))?'block':'none';});$('homeView').classList.toggle('prof',v==='profile');note('');document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));}
 function show(u){me=u;$('uName').innerText=u.name;$('coins').innerText=u.coins;$('hostBtn').style.display=u.isHost?'block':'none';}
 function enter(d){token=d.token;$('loginPage').style.display='none';$('appPage').style.display='block';$('nav').style.display='flex';$('topDep').style.display='block';show(d.user);go('home');loadPrice();if(!priceTimer)priceTimer=setInterval(loadPrice,15000);}
 async function signup(){let d=await post('/api/signup',{name:$('name').value,phone:$('phone').value,pin:$('pin').value});$('msg').innerText=d.msg;if(d.success)enter(d);}
@@ -144,7 +145,7 @@ function drawSpark(h){
     bar.setAttribute('fill',(i&&v<d[i-1])?'#d32f2f':'#00c853');
     s.appendChild(bar);
   });
-}
+  }
 async function loadPrice(){
   try{
     let d=await post('/api/price',{});
@@ -205,6 +206,7 @@ async function postOrder(){
   note(d.msg);$('pPin').value='';
   if(d.success){show(d.user);$('pMes').value='';}
 }
+
 async function openMine(){go('mine');$('cPin').value='';await loadMine();}
 async function loadMine(){
   let t=await post('/api/trade/mine',{});
@@ -358,7 +360,7 @@ async function sendChat(){
   refreshTrade();
 }
 function orig(t){return Array.from(document.querySelectorAll('#appPage button, #appPage a')).find(x=>!x.dataset.p&&x.textContent.trim().toLowerCase().endsWith(t));}
-function closeExtra(){document.querySelectorAll('#appPage button').forEach(b=>{if(b.offsetParent&&b.textContent.trim().startsWith('←')&&!b.closest('#marketView,#mineView,#tradeView,#hostView,#profileView'))b.click();});}
+function closeExtra(){document.querySelectorAll('#appPage button').forEach(b=>{if(b.offsetParent&&b.textContent.trim().startsWith('←')&&!b.closest('#marketView,#mineView,#tradeView,#hostView'))b.click();});}
 function tab(v){closeExtra();if(v==='mine')openMine();else if(v==='market')openMarket('buy');else go(v);window.scrollTo(0,0);}
 function use(t){closeExtra();go('home');let b=orig(t);if(b){b.click();window.scrollTo(0,0);}else note('Still loading, tap again.');}
 setInterval(function(){
