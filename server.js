@@ -197,6 +197,7 @@ app.get('/ads.txt', (req, res) => res.type('text/plain').send('google.com, pub-8
 
 const ADS = `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8670023382303401"
      crossorigin="anonymous"></script>`;
+
 // ---------- PWA (installable app) ----------
 app.get('/manifest.json', (req, res) => res.type('application/manifest+json').send(JSON.stringify({
   name: 'Mescoin',
@@ -236,7 +237,6 @@ async function notify(phone, title, body) {
     }
   }
 }
-
 // what sends a notification
 async function afterAction(path, b) {
   if (path === '/api/send') {
@@ -261,6 +261,7 @@ const PUSH_UI = `<script>
     var sub=await reg.pushManager.getSubscription()||await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
     var d=await post('/api/push/sub',{sub:sub.toJSON()});
     if(!d.success)throw new Error(d.msg);
+    b.remove(); // hide the button once notifications are on
   }
   var b=document.createElement('button');
   b.className='green p';
