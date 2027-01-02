@@ -317,6 +317,13 @@ async function sendChat(){
   if(!d.success)note(d.msg);
   refreshTrade();
 }
+setInterval(function(){
+  document.querySelectorAll('button, a').forEach(function(b){
+    if(b.dataset.round||!b.textContent.trim().toLowerCase().endsWith('shop'))return;
+    b.dataset.round='1';
+    b.style.cssText+=';position:fixed !important;bottom:20px !important;left:calc(50% - 38px) !important;width:76px !important;height:76px !important;border-radius:50% !important;margin:0 !important;padding:4px !important;font-size:14px !important;z-index:999;box-shadow:0 4px 12px rgba(0,0,0,.5);';
+    document.body.style.paddingBottom='110px';
+  });
+},500);
 </script></body></html>
 `;
-  
