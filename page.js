@@ -20,9 +20,29 @@ button{width:100%;padding:14px;border:none;border-radius:10px;font-weight:bold;m
 .msg.sys{background:none;color:#aaa;text-align:center;max-width:100%;font-size:13px}
 .foot{text-align:center;padding:18px 0;font-size:14px}
 .foot a{color:#FFD700;margin:0 10px;text-decoration:none}
-#homeView{padding-bottom:110px}
-#dock{position:fixed;left:0;right:0;bottom:0;display:flex;flex-wrap:wrap;justify-content:center;gap:8px 10px;padding:10px;background:#1a1a1a;z-index:999}
-#dock button,#dock a{width:76px;height:76px;border-radius:50%;margin:0;padding:4px;font-size:12px;font-weight:bold}
+body{padding:14px 12px;font-family:system-ui,Arial}
+h1{font-size:24px;margin:6px 0 14px}
+.card{border:1px solid #2a2a2a;border-radius:20px}
+#appPage h3{margin:10px 0}
+#appPage p{margin:8px 0}
+#note:empty{display:none}
+button{border-radius:14px}
+#homeView{padding-bottom:100px}
+#homeView hr{border:none;border-top:1px solid #333;margin:18px 0}
+#hostRow{display:flex;gap:8px}
+#hostRow button{flex:1;background:#2b1a1a;color:#ff8a80;border:1px solid #6b2b2b;font-size:12px}
+#dock{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:space-around;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:#161616;border-top:1px solid #2e2e2e;border-radius:22px 22px 0 0;z-index:999}
+#dock button{width:auto;flex:1;margin:0;padding:0;background:none;color:#eee;font-size:13px;font-weight:bold}
+#dock i{display:flex;align-items:center;justify-content:center;width:54px;height:54px;margin:0 auto 5px;border-radius:50%;background:#262626;border:2px solid #FFD700;font-style:normal;font-size:24px}
+body{background:#081226}
+.card,#dock{background:#101e3d!important;border-color:#22376b!important}
+.box,input,.ord,#detail,#chat,.msg{background:#182a52}
+.msg.mine{background:#4da3ff}
+.msg.sys{background:none}
+.box,.ord,#detail{border-color:#2b447f}
+h1,.foot a,#note,#tStatus,#mp{color:#6ec6ff!important}
+.yellow{background:#4da3ff;color:#fff}
+#dock i{background:#182a52;border-color:#4da3ff}
 </style></head><body><h1>🪙 MESCOIN</h1>
 <div id="loginPage" class="card"><h2>Welcome</h2>
 <input id="name" placeholder="Your Name"><input id="phone" placeholder="Phone e.g 0722000000"><input id="pin" type="password" inputmode="numeric" maxlength="4" placeholder="4-digit PIN e.g 1234">
@@ -30,7 +50,7 @@ button{width:100%;padding:14px;border:none;border-radius:10px;font-weight:bold;m
 <div id="appPage" class="card" style="display:none">
 <h3>Hello <span id="uName"></span></h3>
 <p>Coins: <b id="coins">0</b> MES</p>
-<div class="box"><div>📈 1 MES = KSh <b id="mp" style="color:#FFD700">...</b> <small id="mch"></small></div><svg id="spark" viewBox="0 0 200 50" preserveAspectRatio="none" style="width:100%;height:50px;margin-top:6px"></svg><small style="color:#aaa">Price moves automatically with buy and sell demand</small></div>
+<div class="box"><div>📈 1 MES = KSh <b id="mp" style="color:#FFD700">...</b> <small id="mch"></small></div><svg id="spark" viewBox="0 0 200 50" preserveAspectRatio="none" style="width:100%;height:70px;margin-top:6px"></svg><small style="color:#aaa">Price moves automatically with buy and sell demand</small></div>
 <p id="note"></p>
 <div id="homeView">
 <div class="row"><button class="yellow" onclick="openMarket('buy')">BUY</button><button class="green" onclick="openMarket('sell')">SELL</button></div>
@@ -97,15 +117,17 @@ function enter(d){token=d.token;$('loginPage').style.display='none';$('appPage')
 async function signup(){let d=await post('/api/signup',{name:$('name').value,phone:$('phone').value,pin:$('pin').value});$('msg').innerText=d.msg;if(d.success)enter(d);}
 async function login(){let d=await post('/api/login',{phone:$('phone').value,pin:$('pin').value});$('msg').innerText=d.msg;if(d.success)enter(d);}
 async function sendCoin(){let d=await post('/api/send',{toPhone:$('toPhone').value,coins:parseFloat($('sendMes').value),pin:$('sendPin').value});note(d.msg);$('sendPin').value='';if(d.success)show(d.user);}
-
 function drawSpark(h){
   let s=$('spark');while(s.firstChild)s.removeChild(s.firstChild);
   if(!h||h.length<2)return;
-  let mn=Math.min(...h),mx=Math.max(...h),r=(mx-mn)||1;
-  let pts=h.map((v,i)=>(i*200/(h.length-1)).toFixed(1)+','+(46-((v-mn)/r)*42).toFixed(1)).join(' ');
-  let p=document.createElementNS('http://www.w3.org/2000/svg','polyline');
-  p.setAttribute('points',pts);p.setAttribute('fill','none');p.setAttribute('stroke','#FFD700');p.setAttribute('stroke-width','2');p.setAttribute('vector-effect','non-scaling-stroke');
-  s.appendChild(p);
+  let d=h.slice(-24),mn=Math.min(...d),mx=Math.max(...d),r=(mx-mn)||1,w=200/d.length;
+  d.forEach((v,i)=>{
+    let bar=document.createElementNS('http://www.w3.org/2000/svg','rect'),bh=8+((v-mn)/r)*40;
+    bar.setAttribute('x',(i*w+w*0.15).toFixed(1));bar.setAttribute('y',(50-bh).toFixed(1));
+    bar.setAttribute('width',(w*0.7).toFixed(1));bar.setAttribute('height',bh.toFixed(1));
+    bar.setAttribute('fill',(i&&v<d[i-1])?'#d32f2f':'#00c853');
+    s.appendChild(bar);
+  });
 }
 async function loadPrice(){
   try{
@@ -321,12 +343,18 @@ async function sendChat(){
   refreshTrade();
 }
 setInterval(function(){
-  let dock=$('dock');
+  let dock=$('dock'),row=$('hostRow');
   if(!dock){dock=el('div');dock.id='dock';$('homeView').appendChild(dock);}
-  let all=Array.from(document.querySelectorAll('#appPage button, #appPage a'));
-  function ends(t){return all.find(x=>x.textContent.trim().toLowerCase().endsWith(t));}
-  let list=[ends('deposit ksh'),ends('withdraw ksh'),ends('shop'),$('hostBtn')];
-  list.forEach(b=>{if(b&&b.parentNode!==dock&&!b.dataset.round){b.dataset.round='1';dock.appendChild(b);}});
+  if(!row){row=el('div');row.id='hostRow';$('homeView').insertBefore(row,$('homeView').querySelector('hr'));}
+  function find(t){return Array.from(document.querySelectorAll('#appPage button, #appPage a')).find(x=>x.textContent.trim().toLowerCase().endsWith(t));}
+  [['deposit ksh','💰','Deposit'],['withdraw ksh','🏧','Withdraw'],['shop','🛍️','Shop']].forEach(k=>{
+    if(dock.querySelector('[data-k="'+k[2]+'"]'))return;
+    let b=find(k[0]);if(!b)return;
+    b.dataset.k=k[2];b.className='';b.textContent='';
+    b.appendChild(el('i',k[1]));b.appendChild(el('span',k[2]));
+    dock.appendChild(b);
+  });
+  [find('host: withdrawals'),$('hostBtn')].forEach(b=>{if(b&&b.parentNode!==row)row.appendChild(b);});
 },500);
 </script></body></html>
 `;
