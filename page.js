@@ -20,6 +20,9 @@ button{width:100%;padding:14px;border:none;border-radius:10px;font-weight:bold;m
 .msg.sys{background:none;color:#aaa;text-align:center;max-width:100%;font-size:13px}
 .foot{text-align:center;padding:18px 0;font-size:14px}
 .foot a{color:#FFD700;margin:0 10px;text-decoration:none}
+#homeView{padding-bottom:110px}
+#dock{position:fixed;left:0;right:0;bottom:0;display:flex;flex-wrap:wrap;justify-content:center;gap:8px 10px;padding:10px;background:#1a1a1a;z-index:999}
+#dock button,#dock a{width:76px;height:76px;border-radius:50%;margin:0;padding:4px;font-size:12px;font-weight:bold}
 </style></head><body><h1>🪙 MESCOIN</h1>
 <div id="loginPage" class="card"><h2>Welcome</h2>
 <input id="name" placeholder="Your Name"><input id="phone" placeholder="Phone e.g 0722000000"><input id="pin" type="password" inputmode="numeric" maxlength="4" placeholder="4-digit PIN e.g 1234">
@@ -318,12 +321,12 @@ async function sendChat(){
   refreshTrade();
 }
 setInterval(function(){
-  document.querySelectorAll('button, a').forEach(function(b){
-    if(b.dataset.round||!b.textContent.trim().toLowerCase().endsWith('shop'))return;
-    b.dataset.round='1';
-    b.style.cssText+=';position:fixed !important;bottom:20px !important;left:calc(50% - 38px) !important;width:76px !important;height:76px !important;border-radius:50% !important;margin:0 !important;padding:4px !important;font-size:14px !important;z-index:999;box-shadow:0 4px 12px rgba(0,0,0,.5);';
-    document.body.style.paddingBottom='110px';
-  });
+  let dock=$('dock');
+  if(!dock){dock=el('div');dock.id='dock';$('homeView').appendChild(dock);}
+  let all=Array.from(document.querySelectorAll('#appPage button, #appPage a'));
+  function ends(t){return all.find(x=>x.textContent.trim().toLowerCase().endsWith(t));}
+  let list=[ends('deposit ksh'),ends('withdraw ksh'),ends('shop'),$('hostBtn')];
+  list.forEach(b=>{if(b&&b.parentNode!==dock&&!b.dataset.round){b.dataset.round='1';dock.appendChild(b);}});
 },500);
 </script></body></html>
 `;
